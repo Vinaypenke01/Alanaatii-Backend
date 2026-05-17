@@ -22,7 +22,20 @@ class WriterAssignmentListView(APIView):
 
     def get(self, request):
         status_filter = request.query_params.get('status')
-        qs = WriterAssignment.objects.filter(writer=request.user).select_related('order')
+        qs = (
+            WriterAssignment.objects.filter(writer=request.user)
+            .select_related(
+                'order',
+                'order__paper',
+                'order__letter_theme',
+                'order__text_style',
+                'order__box',
+                'order__gift',
+                'order__script_package',
+                'order__writer'
+            )
+            .prefetch_related('order__assignments')
+        )
         if status_filter:
             qs = qs.filter(status=status_filter)
         return Response(WriterAssignmentSerializer(qs.order_by('-assigned_at'), many=True).data)
@@ -112,5 +125,19 @@ class AdminWriterAssignmentsView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request, writer_id):
-        qs = WriterAssignment.objects.filter(writer_id=writer_id).select_related('order').order_by('-assigned_at')
+        qs = (
+            WriterAssignment.objects.filter(writer_id=writer_id)
+            .select_related(
+                'order',
+                'order__paper',
+                'order__letter_theme',
+                'order__text_style',
+                'order__box',
+                'order__gift',
+                'order__script_package',
+                'order__writer'
+            )
+            .prefetch_related('order__assignments')
+            .order_by('-assigned_at')
+        )
         return Response(WriterAssignmentSerializer(qs, many=True).data)

@@ -66,7 +66,9 @@ class OrderListSerializer(serializers.ModelSerializer):
     def get_writer_name(self, obj): return obj.writer.full_name if obj.writer else None
 
     def get_accepted_at(self, obj):
-        assignment = obj.assignments.filter(status='accepted', writer=obj.writer).first()
+        # Look up in prefetched assignments using in-memory list to avoid database hits
+        assignments = list(obj.assignments.all())
+        assignment = next((a for a in assignments if a.status == 'accepted' and a.writer_id == obj.writer_id), None)
         return assignment.responded_at if assignment else None
 
     def get_user_answers(self, obj):
@@ -89,13 +91,18 @@ class ScriptTrackingSerializer(OrderListSerializer):
     def get_writer_email(self, obj): return obj.writer.email if obj.writer else None
     
     def get_submission_due_at(self, obj):
-        assignment = obj.assignments.filter(status='accepted').first()
+        # Look up in prefetched assignments in-memory list
+        assignments = list(obj.assignments.all())
+        assignment = next((a for a in assignments if a.status == 'accepted'), None)
         return assignment.submission_due_at if assignment else None
 
     def get_user_answers(self, obj):
-        from apps.admin_ops.models import MandatoryQuestion
         answers = obj.user_answers or []
-        q_map = {q.id: q.question_text for q in MandatoryQuestion.objects.all()}
+        # Utilize cached question map passed through context to avoid N+1 query loop
+        q_map = self.context.get('q_map')
+        if q_map is None:
+            from apps.admin_ops.models import MandatoryQuestion
+            q_map = {q.id: q.question_text for q in MandatoryQuestion.objects.all()}
         
         enriched = []
         for a in answers:

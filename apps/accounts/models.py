@@ -99,6 +99,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    has_consented = models.BooleanField(default=False, help_text='User has agreed to Terms & Privacy Policy')
     created_at = models.DateTimeField(default=timezone.now)
 
     # Fix reverse accessor clashes when multiple models use PermissionsMixin

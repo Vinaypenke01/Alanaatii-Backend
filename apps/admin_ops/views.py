@@ -77,12 +77,7 @@ class PublicSiteSettingsView(APIView):
 
     def get(self, request):
         settings = SiteSettings.get()
-        pincode_rules = PincodeRule.objects.all().order_by('zip_prefix')
-        day_rules = PricingDayRule.objects.all().order_by('days_limit')
-        
         data = PublicSiteSettingsSerializer(settings).data
-        data['pincode_rules'] = PincodeRuleSerializer(pincode_rules, many=True).data
-        data['day_rules'] = PricingDayRuleSerializer(day_rules, many=True).data
         return Response(data)
 
 
@@ -264,6 +259,15 @@ class AdminSupportMessageView(APIView):
         ser.is_valid(raise_exception=True)
         ser.save()
         return Response(SupportMessageSerializer(msg).data)
+
+    def delete(self, request, pk=None):
+        if pk:
+            SupportMessage.objects.filter(pk=pk).delete()
+            return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
+        else:
+            SupportMessage.objects.all().delete()
+            return Response({'message': 'All support inquiries deleted.'}, status=status.HTTP_204_NO_CONTENT)
+
 
 
 class AdminBulkDeleteOrdersView(APIView):

@@ -53,9 +53,13 @@ class AdminReviewView(APIView):
         review.save(update_fields=['is_published'])
         return Response(ReviewSerializer(review).data)
 
-    def delete(self, request, pk):
-        Review.objects.filter(pk=pk).delete()
-        return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
+    def delete(self, request, pk=None):
+        if pk:
+            Review.objects.filter(pk=pk).delete()
+            return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
+        else:
+            Review.objects.all().delete()
+            return Response({'message': 'All reviews deleted.'}, status=status.HTTP_204_NO_CONTENT)
 
 
 class PublicFAQView(APIView):

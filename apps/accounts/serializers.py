@@ -3,6 +3,7 @@ Accounts serializers — User, Writer, Admin registration/login/profile.
 JWT tokens include a 'role' field in the payload for portal discrimination.
 """
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from django.contrib.auth import authenticate
@@ -53,6 +54,7 @@ class GoogleLoginSerializer(serializers.Serializer):
     Returns the same JWT token structure as a normal login.
     """
     id_token = serializers.CharField(write_only=True)
+    has_consented = serializers.BooleanField(write_only=True, required=False)
 
     def validate(self, data):
         from django.conf import settings
@@ -61,6 +63,7 @@ class GoogleLoginSerializer(serializers.Serializer):
 
         raw_token = data.get('id_token')
         client_id = settings.GOOGLE_CLIENT_ID
+        has_consented = data.get('has_consented', False)
 
         try:
             id_info = google_id_token.verify_oauth2_token(
@@ -86,7 +89,9 @@ class GoogleLoginSerializer(serializers.Serializer):
                 # Link the Google account to the existing email account
                 user.google_id = google_sub
                 user.auth_provider = 'google'
-                user.save(update_fields=['google_id', 'auth_provider'])
+                if has_consented:
+                    user.has_consented = True
+                user.save(update_fields=['google_id', 'auth_provider', 'has_consented'])
             else:
                 # Brand new user — create account silently, no password needed
                 user = User.objects.create(
@@ -94,9 +99,14 @@ class GoogleLoginSerializer(serializers.Serializer):
                     full_name=full_name,
                     google_id=google_sub,
                     auth_provider='google',
+                    has_consented=has_consented
                 )
                 user.set_unusable_password()
                 user.save()
+        else:
+            if has_consented and not user.has_consented:
+                user.has_consented = True
+                user.save(update_fields=['has_consented'])
 
         if not user.is_active:
             raise serializers.ValidationError('This account has been deactivated.')
@@ -116,7 +126,7 @@ class UserRegisterSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ['full_name', 'email', 'phone_wa', 'password', 'password_confirm']
+        fields = ['full_name', 'email', 'phone_wa', 'password', 'password_confirm', 'has_consented']
 
     def validate_email(self, value):
         if User.objects.filter(email__iexact=value).exists():
@@ -136,10 +146,12 @@ class UserRegisterSerializer(serializers.ModelSerializer):
 class UserLoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True)
+    has_consented = serializers.BooleanField(write_only=True, required=False)
 
     def validate(self, data):
         email = data.get('email', '').lower()
         password = data.get('password')
+        has_consented = data.get('has_consented', False)
         try:
             user = User.objects.get(email=email)
         except User.DoesNotExist:
@@ -148,6 +160,11 @@ class UserLoginSerializer(serializers.Serializer):
             raise serializers.ValidationError('Invalid email or password.')
         if not user.is_active:
             raise serializers.ValidationError('Your account has been deactivated.')
+            
+        if has_consented and not user.has_consented:
+            user.has_consented = True
+            user.save(update_fields=['has_consented'])
+            
         data['user'] = user
         return data
 
@@ -198,6 +215,7 @@ class WriterSerializer(serializers.ModelSerializer):
     assigned_count = serializers.SerializerMethodField()
     pending_response_count = serializers.SerializerMethodField()
     active_scripts_count = serializers.SerializerMethodField()
+    pending_revisions_count = serializers.SerializerMethodField()
     rejected_count = serializers.SerializerMethodField()
     approved_count = serializers.SerializerMethodField()
 
@@ -212,16 +230,25 @@ class WriterSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'active_job_count']
 
+    @extend_schema_field(serializers.IntegerField())
     def get_assigned_count(self, obj):
         """Total number of assignments ever given."""
+        if hasattr(obj, 'annotated_assigned_count'):
+            return obj.annotated_assigned_count
         return obj.assignments.count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_pending_response_count(self, obj):
         """Assignments waiting for writer to accept/decline."""
+        if hasattr(obj, 'annotated_pending_response_count'):
+            return obj.annotated_pending_response_count
         return obj.assignments.filter(status='pending').count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_active_scripts_count(self, obj):
         """Accepted assignments that are still in progress (not yet approved/delivered)."""
+        if hasattr(obj, 'annotated_active_scripts_count'):
+            return obj.annotated_active_scripts_count
         from apps.orders.models import OrderStatus
         return obj.assignments.filter(
             status='accepted'
@@ -237,19 +264,28 @@ class WriterSerializer(serializers.ModelSerializer):
             ]
         ).count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_pending_revisions_count(self, obj):
+        if hasattr(obj, 'annotated_pending_revisions_count'):
+            return obj.annotated_pending_revisions_count
         from apps.orders.models import OrderStatus
         return obj.assignments.filter(
             status='accepted',
             order__status=OrderStatus.REVISION_REQUESTED
         ).count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_rejected_count(self, obj):
         """Assignments declined by the writer."""
+        if hasattr(obj, 'annotated_rejected_count'):
+            return obj.annotated_rejected_count
         return obj.assignments.filter(status='declined').count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_approved_count(self, obj):
         """Assignments where the script has been approved or beyond."""
+        if hasattr(obj, 'annotated_approved_count'):
+            return obj.annotated_approved_count
         from apps.orders.models import Order, OrderStatus
         return Order.objects.filter(writer=obj, status__in=[
             OrderStatus.APPROVED,
@@ -304,6 +340,7 @@ class WriterProfileSerializer(serializers.ModelSerializer):
     assigned_count = serializers.SerializerMethodField()
     pending_response_count = serializers.SerializerMethodField()
     active_scripts_count = serializers.SerializerMethodField()
+    pending_revisions_count = serializers.SerializerMethodField()
     rejected_count = serializers.SerializerMethodField()
     approved_count = serializers.SerializerMethodField()
 
@@ -317,12 +354,15 @@ class WriterProfileSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'email']
 
+    @extend_schema_field(serializers.IntegerField())
     def get_assigned_count(self, obj):
         return obj.assignments.count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_pending_response_count(self, obj):
         return obj.assignments.filter(status='pending').count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_active_scripts_count(self, obj):
         from apps.orders.models import OrderStatus
         return obj.assignments.filter(
@@ -339,6 +379,7 @@ class WriterProfileSerializer(serializers.ModelSerializer):
             ]
         ).count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_pending_revisions_count(self, obj):
         from apps.orders.models import OrderStatus
         return obj.assignments.filter(
@@ -346,9 +387,11 @@ class WriterProfileSerializer(serializers.ModelSerializer):
             order__status=OrderStatus.REVISION_REQUESTED
         ).count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_rejected_count(self, obj):
         return obj.assignments.filter(status='declined').count()
 
+    @extend_schema_field(serializers.IntegerField())
     def get_approved_count(self, obj):
         from apps.orders.models import Order, OrderStatus
         return Order.objects.filter(writer=obj, status__in=[

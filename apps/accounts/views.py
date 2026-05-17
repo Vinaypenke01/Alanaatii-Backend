@@ -255,7 +255,55 @@ class AdminWriterListCreateView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
-        qs = Writer.objects.all().order_by('-created_at')
+        from django.db.models import Count, Q
+        from apps.orders.models import OrderStatus
+
+        qs = Writer.objects.annotate(
+            annotated_assigned_count=Count('assignments', distinct=True),
+            annotated_pending_response_count=Count(
+                'assignments', 
+                filter=Q(assignments__status='pending'),
+                distinct=True
+            ),
+            annotated_active_scripts_count=Count(
+                'assignments',
+                filter=Q(assignments__status='accepted') & ~Q(
+                    assignments__order__status__in=[
+                        OrderStatus.APPROVED,
+                        OrderStatus.UNDER_WRITING,
+                        OrderStatus.OUT_FOR_DELIVERY,
+                        OrderStatus.DELIVERED,
+                        OrderStatus.CANCELLED,
+                        OrderStatus.REFUNDED,
+                        OrderStatus.REVISION_REQUESTED
+                    ]
+                ),
+                distinct=True
+            ),
+            annotated_pending_revisions_count=Count(
+                'assignments',
+                filter=Q(
+                    assignments__status='accepted',
+                    assignments__order__status=OrderStatus.REVISION_REQUESTED
+                ),
+                distinct=True
+            ),
+            annotated_rejected_count=Count(
+                'assignments',
+                filter=Q(assignments__status='declined'),
+                distinct=True
+            ),
+            annotated_approved_count=Count(
+                'assigned_orders',
+                filter=Q(assigned_orders__status__in=[
+                    OrderStatus.APPROVED,
+                    OrderStatus.UNDER_WRITING,
+                    OrderStatus.OUT_FOR_DELIVERY,
+                    OrderStatus.DELIVERED
+                ]),
+                distinct=True
+            )
+        ).order_by('-created_at')
         # Filters
         status_filter = request.query_params.get('status')
         if status_filter:
@@ -381,41 +429,58 @@ class SidebarStatsView(APIView):
             elif role == 'writer':
                 from apps.writers.models import WriterAssignment
                 from apps.orders.models import OrderStatus
+                from django.db.models import Count, Q
                 
-                assignments = WriterAssignment.objects.filter(writer=user)
-                data = {
-                    'pending_requests': assignments.filter(status='pending').count(),
-                    'active_writing': assignments.filter(
+                # Combine 3 separate database calls into 1 single conditional aggregation query
+                writer_stats = WriterAssignment.objects.filter(writer=user).aggregate(
+                    pending_requests=Count('id', filter=Q(status='pending')),
+                    active_writing=Count('id', filter=Q(
                         status='accepted', 
                         order__status=OrderStatus.ACCEPTED_BY_WRITER
-                    ).count(),
-                    'pending_revisions': assignments.filter(
+                    )),
+                    pending_revisions=Count('id', filter=Q(
                         status='accepted',
                         order__status=OrderStatus.REVISION_REQUESTED
-                    ).count(),
+                    ))
+                )
+                
+                data = {
+                    'pending_requests': writer_stats['pending_requests'],
+                    'active_writing': writer_stats['active_writing'],
+                    'pending_revisions': writer_stats['pending_revisions'],
                 }
             elif role == 'admin':
                 from apps.orders.models import Order, OrderStatus, Refund, Transaction
                 from apps.admin_ops.models import SupportMessage
+                from django.db.models import Count, Q
                 
-                data = {
-                    'pending_payments': Transaction.objects.filter(status='pending').count(),
-                    'pending_scripts': Order.objects.filter(status__in=[
+                # Combine 5 Order count queries into 1 single conditional aggregation query
+                order_stats = Order.objects.aggregate(
+                    pending_scripts=Count('id', filter=Q(status__in=[
                         OrderStatus.ACCEPTED_BY_WRITER, OrderStatus.REVISION_REQUESTED
-                    ]).count(),
-                    'pending_support': SupportMessage.objects.filter(status='new').count(),
-                    'pending_refunds': Refund.objects.filter(status='pending').count(),
-                    'pending_orders': Order.objects.exclude(status__in=[
+                    ])),
+                    pending_orders=Count('id', filter=~Q(status__in=[
                         OrderStatus.DELIVERED, 
                         OrderStatus.OUT_FOR_DELIVERY,
                         OrderStatus.CANCELLED,
-                        OrderStatus.PAYMENT_PENDING,  # Assuming pending payments are handled separately
+                        OrderStatus.PAYMENT_PENDING,
                         OrderStatus.PAYMENT_REJECTED
-                    ]).count(),
+                    ])),
+                    letter=Count('id', filter=Q(product_type='letter')),
+                    letter_paper=Count('id', filter=Q(product_type='letterPaper')),
+                    script=Count('id', filter=Q(product_type='script')),
+                )
+                
+                data = {
+                    'pending_payments': Transaction.objects.filter(status='pending').count(),
+                    'pending_scripts': order_stats['pending_scripts'],
+                    'pending_support': SupportMessage.objects.filter(status='new').count(),
+                    'pending_refunds': Refund.objects.filter(status='pending').count(),
+                    'pending_orders': order_stats['pending_orders'],
                     'orders_by_type': {
-                        'letter': Order.objects.filter(product_type='letter').count(),
-                        'letter_paper': Order.objects.filter(product_type='letterPaper').count(),
-                        'script': Order.objects.filter(product_type='script').count(),
+                        'letter': order_stats['letter'],
+                        'letter_paper': order_stats['letter_paper'],
+                        'script': order_stats['script'],
                     }
                 }
             

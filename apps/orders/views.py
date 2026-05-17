@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from django.conf import settings
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 
 from utils.permissions import IsAdminUser, IsCustomerUser, IsWriterUser, IsAnyAuthenticated
 from utils.pagination import StandardPagination, LargeResultsPagination
@@ -45,7 +45,12 @@ class UserOrderListView(APIView):
     permission_classes = [IsAuthenticated, IsCustomerUser]
 
     def get(self, request):
-        orders = Order.objects.filter(user=request.user).order_by('-created_at')
+        orders = (
+            Order.objects.filter(user=request.user)
+            .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
+            .prefetch_related('assignments')
+            .order_by('-created_at')
+        )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(orders, request)
         return paginator.get_paginated_response(OrderListSerializer(page, many=True).data)
@@ -57,10 +62,15 @@ class UserScriptReviewListView(APIView):
 
     def get(self, request):
         from .models import OrderStatus
-        orders = Order.objects.filter(
-            user=request.user,
-            status__in=[OrderStatus.CUSTOMER_REVIEW, OrderStatus.REVISION_REQUESTED, OrderStatus.SCRIPT_SUBMITTED]
-        ).order_by('-created_at')
+        orders = (
+            Order.objects.filter(
+                user=request.user,
+                status__in=[OrderStatus.CUSTOMER_REVIEW, OrderStatus.REVISION_REQUESTED, OrderStatus.SCRIPT_SUBMITTED]
+            )
+            .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
+            .prefetch_related('assignments')
+            .order_by('-created_at')
+        )
         return Response(OrderListSerializer(orders, many=True).data)
 
 
@@ -292,7 +302,11 @@ class AdminOrderListView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
-        qs = Order.objects.all()
+        qs = (
+            Order.objects.all()
+            .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
+            .prefetch_related('assignments')
+        )
         
         # Filtering
         status_filter = request.query_params.get('status')
@@ -433,6 +447,11 @@ class AdminScriptTrackingView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
+        from apps.admin_ops.models import MandatoryQuestion
+        # Pre-cache mandatory questions to avoid N+1 query loop inside the serializer
+        questions = MandatoryQuestion.objects.all()
+        q_map = {q.id: q.question_text for q in questions}
+
         qs = Order.objects.filter(
             status__in=[
                 'assigned_to_writer', 
@@ -443,7 +462,9 @@ class AdminScriptTrackingView(APIView):
                 'approved',
                 'under_writing'
             ]
-        ).select_related('writer').order_by('delivery_date', 'created_at')
+        ).select_related(
+            'paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer'
+        ).prefetch_related('assignments').order_by('delivery_date', 'created_at')
 
         # Add any date filters if present
         start_date = request.query_params.get('start_date')
@@ -453,7 +474,7 @@ class AdminScriptTrackingView(APIView):
         if end_date:
             qs = qs.filter(created_at__date__lte=end_date)
 
-        data = ScriptTrackingSerializer(qs, many=True).data
+        data = ScriptTrackingSerializer(qs, many=True, context={'q_map': q_map}).data
 
         response_data = {
             'awaiting_acceptance': [o for o in data if o['status'] == 'assigned_to_writer'],
@@ -494,7 +515,21 @@ class AdminPaymentListView(APIView):
 
     def get(self, request):
         status_filter = request.query_params.get('status', 'pending')
-        qs = Transaction.objects.filter(status=status_filter).select_related('order').order_by('-created_at')
+        qs = (
+            Transaction.objects.filter(status=status_filter)
+            .select_related(
+                'order',
+                'order__paper',
+                'order__letter_theme',
+                'order__text_style',
+                'order__box',
+                'order__gift',
+                'order__script_package',
+                'order__writer'
+            )
+            .prefetch_related('order__assignments')
+            .order_by('-created_at')
+        )
         paginator = StandardPagination()
         page = paginator.paginate_queryset(qs, request)
         data = []

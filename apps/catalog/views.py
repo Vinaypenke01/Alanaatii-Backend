@@ -30,7 +30,7 @@ class CatalogListView(APIView):
             if cached_data is not None:
                 return Response(cached_data)
 
-        qs = CatalogItem.objects.filter(is_active=True)
+        qs = CatalogItem.objects.filter(is_active=True).prefetch_related('compatible_boxes')
 
         if category:
             qs = qs.filter(category=category)
@@ -71,7 +71,7 @@ class AdminCatalogListCreateView(APIView):
 
     def get(self, request):
         category = request.query_params.get('category')
-        qs = CatalogItem.objects.all().order_by('category', 'title')
+        qs = CatalogItem.objects.all().prefetch_related('compatible_boxes').order_by('category', 'title')
         if category:
             qs = qs.filter(category=category)
         
