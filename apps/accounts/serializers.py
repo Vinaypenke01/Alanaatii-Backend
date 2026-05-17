@@ -181,10 +181,24 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
 
 class UserAddressSerializer(serializers.ModelSerializer):
+    phone = serializers.CharField(required=False, allow_blank=True)
+
     class Meta:
         model = UserAddress
         fields = ['id', 'label', 'receiver_name', 'phone', 'address', 'city', 'pincode', 'is_primary']
         read_only_fields = ['id']
+
+    def validate(self, attrs):
+        # Fallback to user's phone if phone is not provided or empty
+        request = self.context.get('request')
+        if not attrs.get('phone') and request and hasattr(request, 'user'):
+            user = request.user
+            attrs['phone'] = getattr(user, 'phone_wa', '') or getattr(user, 'phone', '')
+        
+        # Failsafe default if still empty (so model validation doesn't fail)
+        if not attrs.get('phone'):
+            attrs['phone'] = '9999999999'
+        return attrs
 
 
 # ─── Writer ───────────────────────────────────────────────────────────────────

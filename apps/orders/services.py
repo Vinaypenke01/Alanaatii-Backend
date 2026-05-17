@@ -118,6 +118,10 @@ def calculate_order_total(data: dict) -> dict:
 def create_order(data: dict, user=None) -> Order:
     """Create a new order with pricing calculation."""
     from apps.admin_ops.models import Coupon, SiteSettings
+    from apps.accounts.models import User as CustomerUser
+
+    # Only associate order with User model if request.user is actually a Customer User
+    order_user = user if isinstance(user, CustomerUser) else None
 
     breakdown = calculate_order_total(data)
 
@@ -153,7 +157,7 @@ def create_order(data: dict, user=None) -> Order:
         paper_quantity=data.get('paper_quantity', 1),
         custom_letter_length=data.get('custom_letter_length'),
         coupon=coupon_obj,
-        user=user,
+        user=order_user,
         **{k: v for k, v in breakdown.items()},
     )
 
@@ -166,24 +170,24 @@ def create_order(data: dict, user=None) -> Order:
     order.save()
 
     # Update User profile with "permanent" details if empty
-    if user:
+    if order_user:
         updated_fields = []
-        if not user.phone_wa and order.customer_phone:
-            user.phone_wa = order.customer_phone
+        if not order_user.phone_wa and order.customer_phone:
+            order_user.phone_wa = order.customer_phone
             updated_fields.append('phone_wa')
         
-        if not user.address_def and order.address:
-            user.address_def = order.address
-            user.city_def = order.city
-            user.pincode_def = order.pincode
+        if not order_user.address_def and order.address:
+            order_user.address_def = order.address
+            order_user.city_def = order.city
+            order_user.pincode_def = order.pincode
             updated_fields.extend(['address_def', 'city_def', 'pincode_def'])
-        elif user.address_def and order.address and user.address_def.strip() != order.address.strip():
+        elif order_user.address_def and order.address and order_user.address_def.strip() != order.address.strip():
             # Save as secondary address if different from default
             from apps.accounts.models import UserAddress
             # Check if this address already exists to avoid duplicates
-            if not UserAddress.objects.filter(user=user, address__iexact=order.address.strip()).exists():
+            if not UserAddress.objects.filter(user=order_user, address__iexact=order.address.strip()).exists():
                 UserAddress.objects.create(
-                    user=user,
+                    user=order_user,
                     receiver_name=order.recipient_name or order.customer_name,
                     phone=order.recipient_phone or order.customer_phone,
                     address=order.address,
@@ -193,7 +197,7 @@ def create_order(data: dict, user=None) -> Order:
                 )
 
         if updated_fields:
-            user.save(update_fields=updated_fields)
+            order_user.save(update_fields=updated_fields)
 
     # Create transaction record (payment pending)
     screenshot_url = data.get('payment_screenshot', '')
@@ -213,7 +217,7 @@ def create_order(data: dict, user=None) -> Order:
         logger.error(f'Email failed for new order {order.id}: {e}')
 
     create_notification(
-        target_id=str(user.id) if user else order.customer_email,
+        target_id=str(order_user.id) if order_user else order.customer_email,
         role='user',
         ntype='payment',
         title='Order Received',
@@ -224,9 +228,9 @@ def create_order(data: dict, user=None) -> Order:
     # Notify all active admins
     from apps.accounts.models import Admin
     admins = Admin.objects.filter(is_active=True)
-    for admin in admins:
+    for admin_obj in admins:
         create_notification(
-            target_id=str(admin.id),
+            target_id=str(admin_obj.id),
             role='admin',
             ntype='payment',
             title='New Order Received',

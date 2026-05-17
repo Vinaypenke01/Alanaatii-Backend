@@ -19,6 +19,16 @@ def custom_exception_handler(exc, context):
         "details": { ... }  # original DRF details
     }
     """
+    # Intercept SimpleJWT TokenError (which inherits from raw Python Exception, not DRF APIException)
+    # to prevent uncaught 500 errors when a rotated/blacklisted refresh token is reused.
+    try:
+        from rest_framework_simplejwt.exceptions import TokenError
+        if isinstance(exc, TokenError):
+            from rest_framework.exceptions import AuthenticationFailed
+            exc = AuthenticationFailed(detail=str(exc))
+    except ImportError:
+        pass
+
     # Call DRF's default handler first
     response = exception_handler(exc, context)
 
