@@ -8,6 +8,7 @@ class Review(models.Model):
     customer_name = models.CharField(max_length=100)
     rating = models.IntegerField(default=5)
     content = models.TextField()
+    video_url = models.URLField(max_length=500, null=True, blank=True)
     is_published = models.BooleanField(default=False)
     created_at = models.DateTimeField(default=timezone.now)
 

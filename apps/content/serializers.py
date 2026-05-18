@@ -5,8 +5,8 @@ from .models import Review, FAQ, SiteContentStep
 class ReviewSerializer(serializers.ModelSerializer):
     class Meta:
         model = Review
-        fields = ['id', 'customer_name', 'rating', 'content', 'is_published', 'created_at']
-        read_only_fields = ['id', 'is_published', 'created_at']
+        fields = ['id', 'customer_name', 'rating', 'content', 'video_url', 'is_published', 'created_at']
+        read_only_fields = ['id', 'video_url', 'is_published', 'created_at']
 
     def validate_rating(self, v):
         if not 1 <= v <= 5:

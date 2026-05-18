@@ -454,14 +454,19 @@ class AdminScriptTrackingView(APIView):
 
         qs = Order.objects.filter(
             status__in=[
+                'awaiting_details',
+                'order_placed',
                 'assigned_to_writer', 
                 'accepted_by_writer', 
                 'revision_requested', 
                 'script_submitted', 
                 'customer_review',
                 'approved',
-                'under_writing'
+                'under_writing',
+                'delivered'
             ]
+        ).exclude(
+            product_type='letterPaper'
         ).select_related(
             'paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer'
         ).prefetch_related('assignments').order_by('delivery_date', 'created_at')
@@ -477,10 +482,10 @@ class AdminScriptTrackingView(APIView):
         data = ScriptTrackingSerializer(qs, many=True, context={'q_map': q_map}).data
 
         response_data = {
-            'awaiting_acceptance': [o for o in data if o['status'] == 'assigned_to_writer'],
+            'awaiting_acceptance': [o for o in data if o['status'] in ['awaiting_details', 'order_placed', 'assigned_to_writer']],
             'in_progress': [o for o in data if o['status'] in ['accepted_by_writer', 'revision_requested']],
             'submitted': [o for o in data if o['status'] in ['script_submitted', 'customer_review']],
-            'approved': [o for o in data if o['status'] in ['approved', 'under_writing']]
+            'approved': [o for o in data if o['status'] in ['approved', 'under_writing', 'delivered']]
         }
 
         return Response(response_data)
@@ -659,18 +664,44 @@ class AdminAnalyticsView(APIView):
             Order.objects.values('product_type').annotate(count=Count('id')).order_by('-count')
         )
         
+        avg_order_value = round(float(total_revenue) / stats['total']) if stats['total'] > 0 else 0
+        delivery_rate = round((stats['completed'] / stats['total']) * 100) if stats['total'] > 0 else 0
+
+        # Group by month for the last 6 months
+        from datetime import timedelta
+        import collections
+        
+        now = timezone.now()
+        month_counts = collections.OrderedDict()
+        for i in range(5, -1, -1):
+            m_date = now - timedelta(days=i*30)
+            m_name = m_date.strftime("%b")
+            month_counts[m_name] = 0
+            
+        # Fetch order dates for the last 180 days
+        six_months_ago = now - timedelta(days=180)
+        recent_order_dates = Order.objects.filter(created_at__gte=six_months_ago).values_list('created_at', flat=True)
+        for date in recent_order_dates:
+            m_name = date.strftime("%b")
+            if m_name in month_counts:
+                month_counts[m_name] += 1
+
         # Optimize recent orders fetch
         recent_orders_qs = (
             Order.objects
             .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
             .prefetch_related('assignments')
-            .order_by('-created_at')[:10]
+            .order_by('-created_at')[:20]
         )
         recent_orders = OrderListSerializer(recent_orders_qs, many=True).data
 
         return Response({
             'total_orders': stats['total'],
             'total_revenue': float(total_revenue),
+            'avg_order_value': avg_order_value,
+            'delivery_rate': delivery_rate,
+            'months': list(month_counts.keys()),
+            'month_data': list(month_counts.values()),
             'pending_payments': pending_payments,
             'pending_support': support_new,
             'pending_refunds': refunds_pending,

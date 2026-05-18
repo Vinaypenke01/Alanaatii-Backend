@@ -29,8 +29,44 @@ class ReviewSubmitView(APIView):
     def post(self, request):
         ser = ReviewSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        
+        video_url = None
+        video_file = request.FILES.get('video')
+        if video_file:
+            # Validate file size (max 25MB for review videos)
+            if video_file.size > 25 * 1024 * 1024:
+                return Response({'error': True, 'message': 'Video file size too large. Maximum is 25MB.'}, status=400)
+            
+            # Validate file type (must be video)
+            content_type = getattr(video_file, 'content_type', '')
+            if not content_type.startswith('video/'):
+                return Response({'error': True, 'message': 'Uploaded file is not a valid video.'}, status=400)
+            
+            # Save video to Cloudinary using direct SDK upload to support the video resource type
+            import cloudinary
+            import cloudinary.uploader
+            from django.conf import settings
+            
+            cloudinary.config(
+                cloud_name=settings.CLOUDINARY_STORAGE['CLOUD_NAME'],
+                api_key=settings.CLOUDINARY_STORAGE['API_KEY'],
+                api_secret=settings.CLOUDINARY_STORAGE['API_SECRET'],
+                secure=True
+            )
+            
+            upload_result = cloudinary.uploader.upload(
+                video_file,
+                resource_type="video",
+                folder="review_videos"
+            )
+            video_url = upload_result.get("secure_url")
+
         order_id = request.data.get('order_id')
-        review = Review.objects.create(order_id=order_id if order_id else None, **ser.validated_data)
+        review = Review.objects.create(
+            order_id=order_id if order_id else None,
+            video_url=video_url,
+            **ser.validated_data
+        )
         return Response({'message': 'Thank you! Your review has been submitted for moderation.'}, status=status.HTTP_201_CREATED)
 
 

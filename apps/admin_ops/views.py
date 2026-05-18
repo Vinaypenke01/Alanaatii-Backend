@@ -180,6 +180,9 @@ class MandatoryQuestionView(APIView):
         ser.save()
         return Response(ser.data)
 
+    def patch(self, request, pk):
+        return self.put(request, pk)
+
     def delete(self, request, pk):
         MandatoryQuestion.objects.filter(pk=pk).delete()
         return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
@@ -221,6 +224,9 @@ class CouponView(APIView):
         ser.is_valid(raise_exception=True)
         ser.save()
         return Response(ser.data)
+
+    def patch(self, request, pk):
+        return self.put(request, pk)
 
     def delete(self, request, pk):
         Coupon.objects.filter(pk=pk).delete()

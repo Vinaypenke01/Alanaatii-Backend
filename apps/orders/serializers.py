@@ -68,7 +68,7 @@ class OrderListSerializer(serializers.ModelSerializer):
     def get_accepted_at(self, obj):
         # Look up in prefetched assignments using in-memory list to avoid database hits
         assignments = list(obj.assignments.all())
-        assignment = next((a for a in assignments if a.status == 'accepted' and a.writer_id == obj.writer_id), None)
+        assignment = next((a for a in assignments if a.status in ['accepted', 'completed'] and a.writer_id == obj.writer_id), None)
         return assignment.responded_at if assignment else None
 
     def get_user_answers(self, obj):
@@ -93,7 +93,7 @@ class ScriptTrackingSerializer(OrderListSerializer):
     def get_submission_due_at(self, obj):
         # Look up in prefetched assignments in-memory list
         assignments = list(obj.assignments.all())
-        assignment = next((a for a in assignments if a.status == 'accepted'), None)
+        assignment = next((a for a in assignments if a.status in ['accepted', 'completed']), None)
         return assignment.submission_due_at if assignment else None
 
     def get_user_answers(self, obj):
