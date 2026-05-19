@@ -71,6 +71,8 @@ class Order(models.Model):
         'catalog.CatalogItem', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='gift_orders', limit_choices_to={'category': 'gift'}
     )
+    # Stores the custom gift name for WhatsApp orders (admin-entered, not from catalog)
+    custom_gift_name = models.CharField(max_length=200, blank=True, null=True)
     script_package = models.ForeignKey(
         'catalog.CatalogItem', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='package_orders', limit_choices_to={'category': 'package'}

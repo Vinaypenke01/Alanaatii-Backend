@@ -80,11 +80,14 @@ class ScriptTrackingSerializer(OrderListSerializer):
     writer_email = serializers.SerializerMethodField()
     submission_due_at = serializers.SerializerMethodField()
     user_answers = serializers.SerializerMethodField()
+    rejection_reason = serializers.SerializerMethodField()
+    rejected_by_writer_name = serializers.SerializerMethodField()
 
     class Meta(OrderListSerializer.Meta):
         fields = OrderListSerializer.Meta.fields + [
             'writer_phone', 'writer_email', 'submission_due_at', 
-            'message_content', 'special_notes', 'address', 'city', 'pincode'
+            'message_content', 'special_notes', 'address', 'city', 'pincode',
+            'rejection_reason', 'rejected_by_writer_name'
         ]
 
     def get_writer_phone(self, obj): return obj.writer.phone if obj.writer else None
@@ -95,6 +98,22 @@ class ScriptTrackingSerializer(OrderListSerializer):
         assignments = list(obj.assignments.all())
         assignment = next((a for a in assignments if a.status in ['accepted', 'completed']), None)
         return assignment.submission_due_at if assignment else None
+
+    def get_rejection_reason(self, obj):
+        assignments = list(obj.assignments.all())
+        declined = [a for a in assignments if a.status == 'declined']
+        if declined:
+            latest = sorted(declined, key=lambda x: x.responded_at or x.assigned_at, reverse=True)[0]
+            return latest.decline_reason
+        return None
+
+    def get_rejected_by_writer_name(self, obj):
+        assignments = list(obj.assignments.all())
+        declined = [a for a in assignments if a.status == 'declined']
+        if declined:
+            latest = sorted(declined, key=lambda x: x.responded_at or x.assigned_at, reverse=True)[0]
+            return latest.writer.full_name if latest.writer else "Unknown Writer"
+        return None
 
     def get_user_answers(self, obj):
         answers = obj.user_answers or []
@@ -251,3 +270,6 @@ class OrderStatusUpdateSerializer(serializers.Serializer):
     courier_name = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     est_arrival = serializers.DateField(required=False, allow_null=True)
     internal_notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    gift_price = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    total_amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    custom_gift_name = serializers.CharField(required=False, allow_blank=True, allow_null=True)

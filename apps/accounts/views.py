@@ -216,6 +216,35 @@ class PasswordUpdateView(APIView):
         return Response({'message': 'Password updated successfully.'})
 
 
+class ChangePasswordView(APIView):
+    """
+    POST /api/v1/auth/change-password/
+    Used by logged-in users (writers, admins, customers) to change their password 
+    by providing their current password. No OTP required.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        current_password = request.data.get('current_password')
+        new_password = request.data.get('new_password')
+        
+        if not current_password or not new_password:
+            return Response({'error': True, 'message': 'Current and new passwords are required.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+        if current_password == new_password:
+            return Response({'error': True, 'message': 'New password cannot be the same as the current password.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+        user = request.user
+        if not user.check_password(current_password):
+            return Response({'error': True, 'message': 'Current password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+        user.set_password(new_password)
+        user.save()
+        
+        logger.info(f'User {user.email} changed their password via profile.')
+        return Response({'message': 'Password changed successfully.'})
+
+
 # ─── Role Specific Implementations ───────────────────────────────────────────
 
 class AdminRequestOTPView(OTPRequestView):
@@ -466,13 +495,14 @@ class SidebarStatsView(APIView):
                         OrderStatus.PAYMENT_PENDING,
                         OrderStatus.PAYMENT_REJECTED
                     ])),
-                    letter=Count('id', filter=Q(product_type='letter')),
+                    letter=Count('id', filter=Q(product_type__in=['letter', 'letterBox'])),
                     letter_paper=Count('id', filter=Q(product_type='letterPaper')),
                     script=Count('id', filter=Q(product_type='script')),
+                    letter_box_gift=Count('id', filter=Q(product_type='letterBoxGift')),
                 )
                 
                 data = {
-                    'pending_payments': Transaction.objects.filter(status='pending').count(),
+                    'pending_payments': Transaction.objects.filter(status='pending').exclude(order__product_type='letterBoxGift').count(),
                     'pending_scripts': order_stats['pending_scripts'],
                     'pending_support': SupportMessage.objects.filter(status='new').count(),
                     'pending_refunds': Refund.objects.filter(status='pending').count(),
@@ -481,6 +511,7 @@ class SidebarStatsView(APIView):
                         'letter': order_stats['letter'],
                         'letter_paper': order_stats['letter_paper'],
                         'script': order_stats['script'],
+                        'letter_box_gift': order_stats['letter_box_gift'],
                     }
                 }
             

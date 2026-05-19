@@ -169,7 +169,29 @@ class UserLoginSerializer(serializers.Serializer):
         return data
 
 
+class FlexibleDateField(serializers.DateField):
+    """
+    DateField that gracefully accepts empty strings and null values.
+    The frontend may send '' when the user clears a date — treat it as None.
+    """
+    def to_internal_value(self, value):
+        if value in ('', None):
+            return None
+        return super().to_internal_value(value)
+
+
 class UserProfileSerializer(serializers.ModelSerializer):
+    birthday = FlexibleDateField(
+        required=False,
+        allow_null=True,
+        input_formats=['%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', 'iso-8601'],
+    )
+    anniversary = FlexibleDateField(
+        required=False,
+        allow_null=True,
+        input_formats=['%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', 'iso-8601'],
+    )
+
     class Meta:
         model = User
         fields = [

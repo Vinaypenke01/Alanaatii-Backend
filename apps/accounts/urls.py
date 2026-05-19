@@ -10,9 +10,13 @@ from .views import (
     AdminWriterListCreateView, AdminWriterDetailView,
     AdminManagementView,
     LogoutView, SidebarStatsView,
+    ChangePasswordView,
 )
 
 urlpatterns = [
+    # Global Authenticated Auth
+    path('auth/change-password/', ChangePasswordView.as_view(), name='change-password'),
+
     # Customer auth
     path('auth/user/register/', UserRegisterView.as_view(), name='user-register'),
     path('auth/user/login/', UserLoginView.as_view(), name='user-login'),

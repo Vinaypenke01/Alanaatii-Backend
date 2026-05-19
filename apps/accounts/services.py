@@ -142,6 +142,10 @@ def reset_password_with_otp(email: str, role: str, code: str, new_password: str)
     else:
         user_obj = User.objects.get(email=email)
 
+    if user_obj.check_password(new_password):
+        from rest_framework.exceptions import ValidationError
+        raise ValidationError('New password cannot be the same as the current password.')
+
     user_obj.set_password(new_password)
     user_obj.save()
 
@@ -162,6 +166,10 @@ def update_password_with_otp(user_id: str, role: str, code: str, new_password: s
         user_obj = User.objects.get(id=user_id)
 
     verify_otp(user_obj.email, code, 'update_password')
+    
+    if user_obj.check_password(new_password):
+        from rest_framework.exceptions import ValidationError
+        raise ValidationError('New password cannot be the same as the current password.')
     
     otp_obj = OTPVerification.objects.get(email=user_obj.email, code=code, purpose='update_password')
     user_obj.set_password(new_password)

@@ -260,7 +260,7 @@ class AdminOrderStatusStatsView(APIView):
         product_type = request.query_params.get('product_type')
         if product_type and product_type != 'all':
             if product_type == 'letter':
-                qs = qs.filter(product_type__in=['letter', 'letterBox', 'letterBoxGift'])
+                qs = qs.filter(product_type__in=['letter', 'letterBox'])
             else:
                 qs = qs.filter(product_type=product_type)
         
@@ -320,7 +320,7 @@ class AdminOrderListView(APIView):
         product_type = request.query_params.get('product_type')
         if product_type and product_type != 'all':
             if product_type == 'letter':
-                qs = qs.filter(product_type__in=['letter', 'letterBox', 'letterBoxGift'])
+                qs = qs.filter(product_type__in=['letter', 'letterBox'])
             else:
                 qs = qs.filter(product_type=product_type)
             
@@ -373,7 +373,7 @@ class AdminOrderDetailView(APIView):
         new_status = data.get('status') or data.get('new_status')
         if new_status:
             extra_data = {}
-            for field in ['tracking_id', 'courier_name', 'est_arrival', 'internal_notes']:
+            for field in ['tracking_id', 'courier_name', 'est_arrival', 'internal_notes', 'gift_price', 'total_amount', 'custom_gift_name']:
                 if field in data and data[field] is not None:
                     extra_data[field] = data[field]
             
@@ -384,7 +384,7 @@ class AdminOrderDetailView(APIView):
             )
         else:
             # Update other allowed fields directly
-            for field in ['internal_notes', 'tracking_id', 'courier_name', 'est_arrival']:
+            for field in ['internal_notes', 'tracking_id', 'courier_name', 'est_arrival', 'gift_price', 'total_amount', 'custom_gift_name']:
                 if field in data:
                     setattr(order, field, data[field])
             order.save()
@@ -406,7 +406,7 @@ class AdminOrderStatusUpdateView(APIView):
         admin = Admin.objects.get(id=request.user.id)
 
         extra_data = {}
-        for field in ['tracking_id', 'courier_name', 'est_arrival', 'internal_notes']:
+        for field in ['tracking_id', 'courier_name', 'est_arrival', 'internal_notes', 'gift_price', 'total_amount']:
             if field in data and data[field] is not None:
                 extra_data[field] = data[field]
 
@@ -457,6 +457,7 @@ class AdminScriptTrackingView(APIView):
                 'awaiting_details',
                 'order_placed',
                 'assigned_to_writer', 
+                'assignment_rejected',
                 'accepted_by_writer', 
                 'revision_requested', 
                 'script_submitted', 
@@ -483,6 +484,7 @@ class AdminScriptTrackingView(APIView):
 
         response_data = {
             'awaiting_acceptance': [o for o in data if o['status'] in ['awaiting_details', 'order_placed', 'assigned_to_writer']],
+            'rejected': [o for o in data if o['status'] == 'assignment_rejected'],
             'in_progress': [o for o in data if o['status'] in ['accepted_by_writer', 'revision_requested']],
             'submitted': [o for o in data if o['status'] in ['script_submitted', 'customer_review']],
             'approved': [o for o in data if o['status'] in ['approved', 'under_writing', 'delivered']]
@@ -522,6 +524,9 @@ class AdminPaymentListView(APIView):
         status_filter = request.query_params.get('status', 'pending')
         qs = (
             Transaction.objects.filter(status=status_filter)
+            # Exclude WhatsApp gift orders — they have no payment screenshot to verify.
+            # They are managed separately in the Manage Orders > WhatsApp Orders tab.
+            .exclude(order__product_type='letterBoxGift')
             .select_related(
                 'order',
                 'order__paper',
