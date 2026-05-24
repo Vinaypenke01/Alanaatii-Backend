@@ -9,7 +9,7 @@
 ## 1. Create & Activate Virtual Environment
 
 ```bash
-cd e:\Client-Projects\alanaatii\Full_stack\Alanaatii-Backend
+cd e:\Client-Projects\alanaatii\repo\Alanaatii-Backend
 
 python -m venv venv
 
@@ -47,7 +47,71 @@ Expected: `System check identified no issues (0 silenced).`
 python manage.py migrate
 ```
 
-## 💎 Premium Features
+## ⚙️ Order Lifecycle Flowchart
+
+The following Unicode flowchart and step guide illustrate the complete, system-wide order flow including payments, questionnaire fill options, assignments, and revisions.
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                      ALANAATII ORDER LIFECYCLE                         │
+└────────────────────────────────────────────────────────────────────────┘
+
+     CUSTOMER                    PLATFORM / ADMIN                WRITER
+        │                               │                           │
+  [1] Configure Gift                    │                           │
+      & Checkout ──────────────────────►│                           │
+        │                               │                           │
+    (Select Questionnaire Path)         │                           │
+    ├── A: Upfront Details ────────────►│                           │
+    └── B: Skip Questionnaire ─────────►│                           │
+        │                               │                           │
+  [2] Upload Payment Proof ────────────►│                           │
+        │                               │                           │
+        │                         [3] Verify Payment                │
+        │                         (Admin Approves)                  │
+        │                               │                           │
+        │                         (If Path B chosen)                │
+        │◄───────────────────────── Send Form Link                  │
+        │                               │                           │
+  [3a] Fill Details Later ─────────────►│                           │
+        │                               │                           │
+        │                         [4] Assign Script ───────────────►│
+        │                               │                           │
+        │                               │                     Accept / Decline
+        │                               │                     (If declined,
+        │                               │                      reassign)
+        │                               │                           │
+        │                               │                  [5] Submit Draft
+        │                               │◄──────────────────────────┤
+        │                               │                           │
+  [6] Review Script ◄───────────────────┤                           │
+        │                               │                           │
+        ├── A: Revision Requested ──────┼──────────────────────────►│
+        │                               │                  Refine & Resubmit
+        │                               │◄──────────────────────────┤
+        └── B: Script Approved ────────►│                           │
+                                        │                           │
+                                  [7] Ship & Deliver                │
+                                  (Order Dispatched)                │
+                                        │                           │
+                                  [8] Release Payout ──────────────►│
+                                  (Close Assignment)
+```
+
+### 📋 Detailed Order Lifecycle Steps
+
+| Step | Participant | Action Description | System Status Transition |
+|---|---|---|---|
+| **1** | **Customer** | Selects letter style, paper, boxes, and add-on gifts. Chooses to either fill the questionnaire upfront or skip to fill it later. | `Pending Payment` |
+| **2** | **Customer** | Uploads transaction ID / screenshot for bank/UPI verification. | `Payment Verification` |
+| **3** | **Admin** | Reviews payment proof. Once validated, system registers order. (If questionnaire was skipped, the customer receives a secure link to submit details). | `Verified` |
+| **4** | **Admin / System** | System matches script parameters and assigns it to a professional writer. | `Pending Writer` |
+| **5** | **Writer** | Accepts/declines assignment. Drafts script copy and uploads to platform. | `In Writing` ➜ `Script Submitted` |
+| **6** | **Customer** | Receives email/dashboard alert to review drafted script. Approves draft or requests revisions. | `Revision Requested` / `Script Approved` |
+| **7** | **Admin** | Prints letter on selected paper, packages in chosen boxes/gifts, and dispatches the parcel. | `Dispatched` ➜ `Delivered` |
+| **8** | **Admin** | Approves and settles writer's payout balance for successfully completed assignment. | `Payout Completed` |
+
+## 💎 Premium Architecture Features
 
 - **Hybrid Authentication Engine**: 
   - Toggle between **Traditional Email/Password** and **Google OAuth 2.0** via `.env`.
@@ -55,11 +119,16 @@ python manage.py migrate
 - **Universal Questionnaire Engine**: 
   - Simplified order flow with a unified questionnaire for all relationships.
   - Dynamic question management via Admin Panel.
+  - **Post-Checkout Questionnaire Form Fill**: Allows users to check out instantly by skipping details, creating a secure link (`FORM_FILL`) to be completed later under their dashboard.
 - **Forced Authentication Flow**: 
   - All orders are strictly tied to authenticated users, ensuring 100% order traceability.
 - **Advanced Payment Auditing**: 
   - Admin-mandated `bank_transaction_id` mapping for manual UPI/Bank verification.
   - Private **Internal Notes** for staff-only communication on orders.
+- **Optimized Analytics views**:
+  - Leverages database-side aggregates (`Sum`, `Avg`, `Count`, `ExpressionWrapper`) to compile comprehensive financials, writer performance stats, and catalog breakdowns in less than ~1 sec.
+- **Dynamic Site Settings**:
+  - Configuration items such as `ADMIN_NOTIFICATION_EMAIL` are managed dynamically in the database via singleton `SiteSettings` models rather than being hardcoded in env files.
 - **Notification Recovery**: 
   - Manual "Resend Notification" tool for Admins to help customers who missed emails.
 
@@ -169,3 +238,4 @@ Authorization: Bearer <access_token>
 ```
 
 Token payload contains `role` field: `user`, `writer`, or `admin`.
+

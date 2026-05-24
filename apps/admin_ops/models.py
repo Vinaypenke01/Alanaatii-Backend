@@ -91,6 +91,7 @@ class SiteSettings(models.Model):
     """Singleton settings table — always id=1."""
     master_upi_id = models.CharField(max_length=100)
     support_email = models.EmailField(max_length=150)
+    admin_notification_email = models.EmailField(max_length=150, default='admin@alanaatii.com', help_text='Email recipient for internal administrative notifications and alerts')
     support_whatsapp = models.CharField(max_length=20)
     maintenance_mode = models.BooleanField(default=False)
     auto_assign_writers = models.BooleanField(default=True)
@@ -117,6 +118,7 @@ class SiteSettings(models.Model):
         obj, _ = cls.objects.get_or_create(pk=1, defaults={
             'master_upi_id': 'alanaatii@upi',
             'support_email': 'support@alanaatii.com',
+            'admin_notification_email': 'admin@alanaatii.com',
             'support_whatsapp': '+91-0000000000',
             'default_delivery_fee': 100,
             'min_delivery_lead_days': 7,

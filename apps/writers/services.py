@@ -82,7 +82,8 @@ def decline_assignment(assignment_id: int, writer, reason: str) -> 'WriterAssign
 
     try:
         settings = SiteSettings.get()
-        send_admin_assignment_rejected_email(settings.support_email, writer, order, reason)
+        admin_email = getattr(settings, 'admin_notification_email', settings.support_email)
+        send_admin_assignment_rejected_email(admin_email, writer, order, reason)
     except Exception as e:
         logger.error(f'Decline email failed: {e}')
 
@@ -147,7 +148,8 @@ def process_assignment_deadlines():
 
     for assignment in overdue_acceptances:
         try:
-            send_admin_sla_alert_email(settings.support_email, assignment.writer, assignment.order)
+            admin_email = getattr(settings, 'admin_notification_email', settings.support_email)
+            send_admin_sla_alert_email(admin_email, assignment.writer, assignment.order)
             create_notification(
                 target_id='admin', role='admin', ntype='sla_alert',
                 title='SLA Missed: Assignment Not Accepted',

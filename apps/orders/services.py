@@ -211,7 +211,9 @@ def create_order(data: dict, user=None) -> Order:
     # Notify customer and admin
     try:
         send_order_placed_email(order)
-        admin_email = getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com')
+        from apps.admin_ops.models import SiteSettings
+        site_settings = SiteSettings.get()
+        admin_email = getattr(site_settings, 'admin_notification_email', getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com'))
         send_admin_new_order_email(admin_email, order)
     except Exception as e:
         logger.error(f'Email failed for new order {order.id}: {e}')
@@ -534,7 +536,9 @@ def submit_script(order_id: str, content: str, writer_note: str, writer) -> Scri
                 writer.save(update_fields=['delayed_submissions_count'])
                 
                 try:
-                    admin_email = getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com')
+                    from apps.admin_ops.models import SiteSettings
+                    site_settings = SiteSettings.get()
+                    admin_email = getattr(site_settings, 'admin_notification_email', getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com'))
                     send_admin_delayed_submission_email(admin_email, order, writer)
                 except Exception as e:
                     logger.error(f'Delayed submission email failed for {order_id}: {e}')
@@ -599,7 +603,9 @@ def approve_script(order_id: str, user) -> Order:
             send_delivered_email(order, include_script=True)
             
             # Notify Admin
-            admin_email = getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com')
+            from apps.admin_ops.models import SiteSettings
+            site_settings = SiteSettings.get()
+            admin_email = getattr(site_settings, 'admin_notification_email', getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com'))
             send_admin_script_auto_delivered_email(admin_email, order)
             
         except Exception as e:
@@ -633,7 +639,9 @@ def approve_script(order_id: str, user) -> Order:
         _record_status_change(order, old_status, OrderStatus.APPROVED, user.id, 'user', 'Customer approved script')
 
         try:
-            admin_email = getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com')
+            from apps.admin_ops.models import SiteSettings
+            site_settings = SiteSettings.get()
+            admin_email = getattr(site_settings, 'admin_notification_email', getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com'))
             send_admin_script_approved_email(admin_email, order)
         except Exception as e:
             logger.error(f'Script approved email failed for {order_id}: {e}')
@@ -708,7 +716,9 @@ def request_revision(order_id: str, feedback: str, user) -> Order:
         if version_count >= 3:
             try:
                 from utils.email import send_admin_revision_limit_reached_email
-                admin_email = getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com')
+                from apps.admin_ops.models import SiteSettings
+                site_settings = SiteSettings.get()
+                admin_email = getattr(site_settings, 'admin_notification_email', getattr(settings, 'ADMIN_NOTIFICATION_EMAIL', 'support@alanaatii.com'))
                 send_admin_revision_limit_reached_email(admin_email, order, order.writer)
                 
                 # Flag in internal notes

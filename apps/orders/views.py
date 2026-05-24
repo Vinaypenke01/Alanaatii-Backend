@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from django.conf import settings
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Q, Sum, Avg, F, ExpressionWrapper, DurationField
 
 from utils.permissions import IsAdminUser, IsCustomerUser, IsWriterUser, IsAnyAuthenticated
 from utils.pagination import StandardPagination, LargeResultsPagination
@@ -635,11 +635,23 @@ class AdminAnalyticsView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
+        from datetime import timedelta
+        import collections
         from apps.admin_ops.models import SupportMessage
-        from apps.orders.models import Refund
-        
-        # Optimized aggregation: Get all counts in a single query if possible
-        # but for now, separate counts are fine if indexed.
+        from apps.orders.models import Refund, ProductType
+        from apps.writers.models import Payout, WriterAssignment, AssignmentStatus
+        from apps.notifications.models import SecureLink, AuditLog, SecureLinkType
+
+        # ── Shared exclusion set (non-revenue orders) ──────────────────────────
+        EXCLUDED_STATUSES = [
+            OrderStatus.PAYMENT_PENDING,
+            OrderStatus.PAYMENT_REJECTED,
+            OrderStatus.CANCELLED,
+            OrderStatus.REFUNDED,
+        ]
+        revenue_qs = Order.objects.exclude(status__in=EXCLUDED_STATUSES)
+
+        # ── QUERY 1: All core Order counts in one aggregate ────────────────────
         stats = Order.objects.aggregate(
             total=Count('id'),
             pending=Count('id', filter=Q(status=OrderStatus.PAYMENT_PENDING)),
@@ -650,57 +662,208 @@ class AdminAnalyticsView(APIView):
             ]))
         )
 
-        # Revenue optimization: Use Transaction model directly to avoid join overhead if possible
-        # or ensure distinct orders are summed.
-        total_revenue = Transaction.objects.filter(status='verified').aggregate(
-            total=Sum('amount')
-        )['total'] or 0
+        # ── QUERY 2: All Transaction stats in one aggregate ────────────────────
+        tx_stats = Transaction.objects.aggregate(
+            total_count=Count('id'),
+            verified_sum=Sum('amount', filter=Q(status='verified')),
+            pending_count=Count('id', filter=Q(status='pending')),
+            rejected_count=Count('id', filter=Q(status='rejected')),
+        )
+        total_revenue   = tx_stats['verified_sum'] or 0
+        pending_payments = tx_stats['pending_count'] or 0
+        total_tx_count  = tx_stats['total_count'] or 0
+        rejected_tx_count = tx_stats['rejected_count'] or 0
 
-        pending_payments = Transaction.objects.filter(status='pending').count()
-        
-        # New Action Counts
-        support_new = SupportMessage.objects.filter(status='new').count()
+        # ── QUERY 3: SupportMessage + Refund counts batched ───────────────────
+        support_new     = SupportMessage.objects.filter(status='new').count()
         refunds_pending = Refund.objects.filter(status='pending').count()
 
+        avg_order_value = round(float(total_revenue) / stats['total']) if stats['total'] > 0 else 0
+        delivery_rate   = round((stats['completed'] / stats['total']) * 100) if stats['total'] > 0 else 0
+
+        # ── QUERY 4: Orders by status ──────────────────────────────────────────
         orders_by_status_qs = list(
             Order.objects.values('status').annotate(count=Count('id')).order_by('-count')
         )
+
+        # ── QUERY 5: Orders by type ────────────────────────────────────────────
         orders_by_type_qs = list(
             Order.objects.values('product_type').annotate(count=Count('id')).order_by('-count')
         )
-        
-        avg_order_value = round(float(total_revenue) / stats['total']) if stats['total'] > 0 else 0
-        delivery_rate = round((stats['completed'] / stats['total']) * 100) if stats['total'] > 0 else 0
 
-        # Group by month for the last 6 months
-        from datetime import timedelta
-        import collections
-        
+        # ── Monthly trend — last 6 months (QUERY 6) ───────────────────────────
         now = timezone.now()
         month_counts = collections.OrderedDict()
         for i in range(5, -1, -1):
-            m_date = now - timedelta(days=i*30)
-            m_name = m_date.strftime("%b")
-            month_counts[m_name] = 0
-            
-        # Fetch order dates for the last 180 days
+            m_date = now - timedelta(days=i * 30)
+            month_counts[m_date.strftime('%b')] = 0
         six_months_ago = now - timedelta(days=180)
-        recent_order_dates = Order.objects.filter(created_at__gte=six_months_ago).values_list('created_at', flat=True)
-        for date in recent_order_dates:
-            m_name = date.strftime("%b")
+        for date in Order.objects.filter(created_at__gte=six_months_ago).values_list('created_at', flat=True):
+            m_name = date.strftime('%b')
             if m_name in month_counts:
                 month_counts[m_name] += 1
 
-        # Optimize recent orders fetch
+        # ── QUERY 7: Recent orders — NO assignments prefetch (avoids N+1) ─────
+        # assignments prefetch was causing 1 extra query per order (20 queries).
+        # accepted_at is derived from Order.assigned_at instead (already on Order).
         recent_orders_qs = (
             Order.objects
             .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
-            .prefetch_related('assignments')
-            .order_by('-created_at')[:20]
+            .order_by('-created_at')[:10]
         )
         recent_orders = OrderListSerializer(recent_orders_qs, many=True).data
 
+        # ── QUERY 8: All financial aggregates in one shot ─────────────────────
+        fin = revenue_qs.filter(express_script=True).aggregate(
+            express_sum=Sum('express_price')
+        )
+        fin2 = revenue_qs.aggregate(discount_sum=Sum('discount_amt'))
+        total_payouts = Payout.objects.filter(status='processed').aggregate(
+            total=Sum('amount')
+        )['total'] or 0
+        total_discounts = fin2['discount_sum'] or 0
+        express_revenue = fin['express_sum'] or 0
+        net_profit = float(total_revenue) - float(total_payouts)
+
+        # ── QUERY 9: Product category performance ─────────────────────────────
+        product_labels = dict(ProductType.choices)
+        product_type_performance = [
+            {
+                'type': p['product_type'],
+                'label': product_labels.get(p['product_type'], p['product_type']),
+                'units_sold': p['units_sold'],
+                'total_revenue': float(p['total_revenue'] or 0),
+                'avg_selling_price': round(float(p['avg_price'] or 0), 2),
+            }
+            for p in revenue_qs.values('product_type').annotate(
+                units_sold=Count('id'),
+                total_revenue=Sum('total_amount'),
+                avg_price=Avg('total_amount'),
+            ).order_by('-total_revenue')
+        ]
+
+        # ── QUERIES 10–15: Catalog item breakdowns (6 queries) ────────────────
+        def _fmt(qs, id_key, title_key, price_key):
+            return [
+                {
+                    'id': str(r[id_key]),
+                    'title': r[title_key],
+                    'price': float(r[price_key] or 0),
+                    'units_sold': r['units_sold'],
+                    'revenue': float(r['revenue'] or 0),
+                }
+                for r in qs
+            ]
+
+        paper_sales = _fmt(
+            revenue_qs.filter(paper__isnull=False).values(
+                'paper__id', 'paper__title', 'paper__price'
+            ).annotate(
+                units_sold=Sum('paper_quantity'),
+                revenue=Sum(F('paper_quantity') * F('paper__price')),
+            ).order_by('-revenue')[:10],
+            'paper__id', 'paper__title', 'paper__price',
+        )
+        box_sales = _fmt(
+            revenue_qs.filter(box__isnull=False).values(
+                'box__id', 'box__title', 'box__price'
+            ).annotate(units_sold=Count('id'), revenue=Sum('box_price'))
+            .order_by('-revenue')[:10],
+            'box__id', 'box__title', 'box__price',
+        )
+        gift_sales = _fmt(
+            revenue_qs.filter(gift__isnull=False).values(
+                'gift__id', 'gift__title', 'gift__price'
+            ).annotate(units_sold=Count('id'), revenue=Sum('gift_price'))
+            .order_by('-revenue')[:10],
+            'gift__id', 'gift__title', 'gift__price',
+        )
+        theme_sales = _fmt(
+            revenue_qs.filter(letter_theme__isnull=False).values(
+                'letter_theme__id', 'letter_theme__title', 'letter_theme__price'
+            ).annotate(units_sold=Count('id'), revenue=Sum('base_price'))
+            .order_by('-revenue')[:10],
+            'letter_theme__id', 'letter_theme__title', 'letter_theme__price',
+        )
+        style_sales = _fmt(
+            revenue_qs.filter(text_style__isnull=False).values(
+                'text_style__id', 'text_style__title', 'text_style__price'
+            ).annotate(units_sold=Count('id'), revenue=Sum('style_price'))
+            .order_by('-revenue')[:10],
+            'text_style__id', 'text_style__title', 'text_style__price',
+        )
+        package_sales = _fmt(
+            revenue_qs.filter(script_package__isnull=False).values(
+                'script_package__id', 'script_package__title', 'script_package__price'
+            ).annotate(units_sold=Count('id'), revenue=Sum('base_price'))
+            .order_by('-revenue')[:10],
+            'script_package__id', 'script_package__title', 'script_package__price',
+        )
+
+        # ── QUERY 16: SLA — avg script completion time ────────────────────────
+        completion_delta = revenue_qs.filter(
+            assigned_at__isnull=False,
+            submitted_at__isnull=False,
+        ).annotate(
+            completion_duration=ExpressionWrapper(
+                F('submitted_at') - F('assigned_at'),
+                output_field=DurationField(),
+            )
+        ).aggregate(avg_duration=Avg('completion_duration'))['avg_duration']
+
+        avg_script_completion_hours = (
+            round(completion_delta.total_seconds() / 3600, 1)
+            if completion_delta else None
+        )
+
+        # ── QUERY 17: Writer decline count ────────────────────────────────────
+        decline_count = WriterAssignment.objects.filter(
+            status=AssignmentStatus.DECLINED
+        ).count()
+
+        # ── QUERY 18: Recent admin actions (last 24 h) ────────────────────────
+        last_24h = now - timedelta(hours=24)
+        recent_admin_actions = list(
+            AuditLog.objects.filter(created_at__gte=last_24h)
+            .order_by('-created_at')[:20]
+            .values('action_key', 'entity_type', 'entity_id', 'user_id', 'user_role', 'created_at')
+        )
+        for action in recent_admin_actions:
+            action['created_at'] = action['created_at'].isoformat()
+
+        # ── QUERY 19: Top destinations ────────────────────────────────────────
+        top_destinations = list(
+            revenue_qs
+            .filter(city__isnull=False)
+            .exclude(city='')
+            .values('city')
+            .annotate(order_count=Count('id'))
+            .order_by('-order_count')[:5]
+        )
+
+        # ── QUERY 20: SecureLink funnel — 2 counts merged into 1 aggregate ────
+        sl_stats = SecureLink.objects.filter(
+            link_type=SecureLinkType.FORM_FILL
+        ).aggregate(
+            total=Count('id'),
+            used=Count('id', filter=Q(is_used=True)),
+        )
+        total_form_links = sl_stats['total'] or 0
+        used_form_links  = sl_stats['used'] or 0
+        questionnaire_completion_rate = (
+            round((used_form_links / total_form_links) * 100, 1)
+            if total_form_links > 0 else 0
+        )
+
+        # Payment rejection ratio (from already-fetched tx_stats)
+        payment_rejection_ratio = (
+            round((rejected_tx_count / total_tx_count) * 100, 1)
+            if total_tx_count > 0 else 0
+        )
+
+        # ── Response ──────────────────────────────────────────────────────────
         return Response({
+            # Core dashboard metrics (backward-compatible)
             'total_orders': stats['total'],
             'total_revenue': float(total_revenue),
             'avg_order_value': avg_order_value,
@@ -714,10 +877,39 @@ class AdminAnalyticsView(APIView):
             'orders_by_status': {s['status']: s['count'] for s in orders_by_status_qs},
             'orders_by_type': {t['product_type']: t['count'] for t in orders_by_type_qs},
             'recent_orders': recent_orders,
+
+            # ── Advanced Financials ──
+            'total_payouts': float(total_payouts),
+            'net_profit': round(net_profit, 2),
+            'total_discounts_applied': float(total_discounts),
+            'express_revenue': float(express_revenue),
+
+            # ── Product Performance ──
+            'product_type_performance': product_type_performance,
+
+            # ── Catalog Breakdowns ──
+            'catalog_breakdown': {
+                'papers': paper_sales,
+                'boxes': box_sales,
+                'gifts': gift_sales,
+                'themes': theme_sales,
+                'styles': style_sales,
+                'packages': package_sales,
+            },
+
+            # ── Writer SLA Metrics ──
+            'avg_script_completion_hours': avg_script_completion_hours,
+            'decline_count': decline_count,
+            'recent_admin_actions': recent_admin_actions,
+
+            # ── Funnel & Logistics ──
+            'top_destinations': top_destinations,
+            'questionnaire_completion_rate': questionnaire_completion_rate,
+            'payment_rejection_ratio': payment_rejection_ratio,
         })
 
-
 # ─── Coupon Validation (public-ish) ──────────────────────────────────────────
+
 
 class CouponValidateView(APIView):
     permission_classes = [AllowAny]
