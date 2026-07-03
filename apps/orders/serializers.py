@@ -16,6 +16,8 @@ class OrderSerializer(serializers.ModelSerializer):
 class OrderCreateSerializer(serializers.ModelSerializer):
     # Customer provides these during checkout
     coupon_code = serializers.CharField(required=False, allow_blank=True)
+    express_script = serializers.BooleanField(required=False, default=False)
+    custom_letter_length = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     # Catalog FK ids
     letter_theme = serializers.UUIDField(required=False, allow_null=True)
     text_style = serializers.UUIDField(required=False, allow_null=True)
@@ -30,7 +32,8 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             'id', 'product_type', 'customer_name', 'customer_country_code', 'customer_phone', 'customer_email',
             'recipient_name', 'recipient_country_code', 'recipient_phone', 'primary_contact', 'relation',
             'address', 'city', 'pincode', 'message_content', 'special_notes', 'paper_quantity',
-            'delivery_date', 'coupon_code', 'letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package'
+            'delivery_date', 'coupon_code', 'express_script', 'custom_letter_length',
+            'letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package'
         ]
         read_only_fields = ['id']
 

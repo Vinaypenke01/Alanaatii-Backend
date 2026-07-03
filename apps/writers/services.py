@@ -8,6 +8,21 @@ from rest_framework.exceptions import ValidationError, NotFound
 logger = logging.getLogger('apps')
 
 
+def _notify_active_admins(ntype: str, title: str, message: str, order_id=None):
+    from apps.accounts.models import Admin
+    from apps.notifications.services import create_notification
+
+    for admin in Admin.objects.filter(is_active=True):
+        create_notification(
+            target_id=str(admin.id),
+            role='admin',
+            ntype=ntype,
+            title=title,
+            message=message,
+            order_id=order_id,
+        )
+
+
 def get_writer_stats(writer_id: str) -> dict:
     from .models import WriterAssignment, Payout
     active = WriterAssignment.objects.filter(writer_id=writer_id, status='accepted').count()
@@ -56,7 +71,6 @@ def decline_assignment(assignment_id: int, writer, reason: str) -> 'WriterAssign
     from .models import WriterAssignment
     from apps.orders.models import Order, OrderStatus, OrderStatusHistory
     from apps.admin_ops.models import SiteSettings
-    from apps.notifications.services import create_notification
     from utils.email import send_admin_assignment_rejected_email
 
     try:
@@ -87,8 +101,8 @@ def decline_assignment(assignment_id: int, writer, reason: str) -> 'WriterAssign
     except Exception as e:
         logger.error(f'Decline email failed: {e}')
 
-    create_notification(
-        target_id='admin', role='admin', ntype='assignment',
+    _notify_active_admins(
+        ntype='assignment',
         title='Assignment Declined',
         message=f'Writer {writer.full_name} declined order {order.id}. Reason: {reason}',
         order_id=order.id,
@@ -131,7 +145,6 @@ def process_assignment_deadlines():
     """
     from .models import WriterAssignment
     from apps.admin_ops.models import SiteSettings
-    from apps.notifications.services import create_notification
     from utils.email import send_admin_sla_alert_email, send_writer_deadline_alert_email
     from datetime import timedelta
 
@@ -150,8 +163,8 @@ def process_assignment_deadlines():
         try:
             admin_email = getattr(settings, 'admin_notification_email', settings.support_email)
             send_admin_sla_alert_email(admin_email, assignment.writer, assignment.order)
-            create_notification(
-                target_id='admin', role='admin', ntype='sla_alert',
+            _notify_active_admins(
+                ntype='sla_alert',
                 title='SLA Missed: Assignment Not Accepted',
                 message=f'Writer {assignment.writer.full_name} has not responded to Order {assignment.order_id} within {settings.writer_acceptance_sla_hours}h.',
                 order_id=assignment.order_id

@@ -125,7 +125,7 @@ class PaymentScreenshotUploadView(APIView):
 
     def post(self, request, order_id):
         try:
-            order = Order.objects.get(id=order_id)
+            order = Order.objects.get(id=order_id, user=request.user)
         except Order.DoesNotExist:
             return Response({'error': True, 'message': 'Order not found.'}, status=404)
 
@@ -323,6 +323,10 @@ class AdminOrderListView(APIView):
                 qs = qs.filter(product_type__in=['letter', 'letterBox'])
             else:
                 qs = qs.filter(product_type=product_type)
+
+        writer_id = request.query_params.get('writer')
+        if writer_id:
+            qs = qs.filter(writer_id=writer_id)
             
         start_date = request.query_params.get('start_date')
         if start_date:

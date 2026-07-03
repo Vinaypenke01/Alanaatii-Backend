@@ -834,15 +834,16 @@ def resend_order_notification(order_id: str, admin):
     if order.status == OrderStatus.AWAITING_DETAILS:
         link = generate_secure_link(order.id, 'form_fill', order.customer_email)
         send_details_reminder_email(order, link)
-    elif order.status == OrderStatus.SCRIPT_READY:
-        send_script_ready_email(order)
+    elif order.status in [OrderStatus.SCRIPT_SUBMITTED, OrderStatus.CUSTOMER_REVIEW, OrderStatus.REVISION_REQUESTED]:
+        link = generate_secure_link(order.id, 'script_review', order.customer_email)
+        send_script_ready_email(order, link)
     elif order.status == OrderStatus.OUT_FOR_DELIVERY:
         send_out_for_delivery_email(order)
     elif order.status == OrderStatus.DELIVERED:
         send_delivered_email(order)
-    elif order.status == OrderStatus.PAYMENT_VERIFIED:
+    elif order.status in [OrderStatus.ORDER_PLACED, OrderStatus.ASSIGNED_TO_WRITER, OrderStatus.ACCEPTED_BY_WRITER, OrderStatus.APPROVED, OrderStatus.UNDER_WRITING]:
         send_payment_verified_email(order)
     elif order.status == OrderStatus.PAYMENT_REJECTED:
-        send_payment_rejected_email(order)
+        send_payment_rejected_email(order, 'Payment verification was declined. Please re-upload your screenshot.')
     
     log_audit(str(admin.id), 'admin', 'NOTIFICATION_RESENT', 'ORDER', order.id, {'status': order.status})

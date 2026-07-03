@@ -20,6 +20,9 @@ venv\Scripts\activate
 source venv/bin/activate
 ```
 
+If the checked-in `venv` does not start correctly on your machine, recreate it locally before continuing.
+This repo's bundled environment may point to a Python installation path that only exists on another workstation.
+
 ## 2. Install Dependencies
 
 ```bash
@@ -40,6 +43,16 @@ No changes needed for development.
 python manage.py check
 ```
 Expected: `System check identified no issues (0 silenced).`
+
+If `venv\Scripts\python.exe` fails with an error about a missing or inaccessible base interpreter, rebuild the virtual environment:
+
+```bash
+rmdir /s /q venv
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+python manage.py check
+```
 
 ## 5. Run Migrations
 
