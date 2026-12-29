@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from utils.permissions import IsAdminUser, IsAnyAuthenticated
-from .models import Notification, AuditLog, SecureLink
+from .models import Notification, AuditLog
 from .serializers import NotificationSerializer, AuditLogSerializer
 from . import services
 
@@ -37,14 +37,12 @@ class NotificationMarkReadView(APIView):
 
 
 class SecureLinkResolveView(APIView):
-    """Validate a secure token from an email link."""
+    """Validate a secure token from an email link (non-destructive GET so email scanners don't burn links)."""
     permission_classes = []
 
     def get(self, request):
         token = request.query_params.get('token', '')
         link = services.validate_secure_link(token)
-        link.is_used = True
-        link.save(update_fields=['is_used'])
         return Response({
             'valid': True,
             'link_type': link.link_type,

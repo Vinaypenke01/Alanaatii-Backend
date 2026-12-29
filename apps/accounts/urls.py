@@ -22,9 +22,6 @@ urlpatterns = [
     path('auth/user/login/', UserLoginView.as_view(), name='user-login'),
     path('auth/user/google/', GoogleLoginView.as_view(), name='user-google-login'),
 
-    # Writer auth
-    path('auth/writer/login/', WriterLoginView.as_view(), name='writer-login'),
-
     # Admin auth
     path('auth/admin/login/', AdminLoginView.as_view(), name='admin-login'),
     path('auth/admin/request-otp/', AdminRequestOTPView.as_view(), name='admin-request-otp'),

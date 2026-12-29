@@ -193,6 +193,7 @@ class Order(models.Model):
             OrderStatus.ACCEPTED_BY_WRITER,
             OrderStatus.SCRIPT_SUBMITTED,
             OrderStatus.CUSTOMER_REVIEW,
+            OrderStatus.REVISION_REQUESTED,
             OrderStatus.APPROVED,
             OrderStatus.UNDER_WRITING,
             OrderStatus.OUT_FOR_DELIVERY,

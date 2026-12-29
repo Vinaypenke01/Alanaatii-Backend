@@ -2,9 +2,11 @@
 Notifications services — cross-app notification, audit log, secure link helpers.
 """
 import logging
-from django.utils import timezone
+from typing import TYPE_CHECKING, Optional
 from utils.tokens import generate_secure_token, get_expiry
-from django.conf import settings
+
+if TYPE_CHECKING:
+    from .models import SecureLink
 
 logger = logging.getLogger('apps')
 
@@ -25,7 +27,7 @@ def create_notification(target_id: str, role: str, ntype: str, title: str, messa
         logger.error(f'Failed to create notification for {target_id}: {e}')
 
 
-def log_audit(user_id: str, user_role: str, action_key: str, entity_type: str, entity_id: str, changes: dict = None):
+def log_audit(user_id: str, user_role: str, action_key: str, entity_type: str, entity_id: str, changes: Optional[dict] = None):
     """Write an audit log entry."""
     try:
         from .models import AuditLog
@@ -88,3 +90,16 @@ def validate_secure_link(token: str) -> 'SecureLink':
         raise ValidationError('This link has expired. Please request a new one.')
 
     return link
+
+
+def mark_secure_links_used(order_id: str, link_type: str) -> None:
+    """Mark active secure links for an order/type as used once the target action completes."""
+    try:
+        from .models import SecureLink
+        SecureLink.objects.filter(
+            order_id=str(order_id),
+            link_type=link_type,
+            is_used=False,
+        ).update(is_used=True)
+    except Exception as e:
+        logger.error(f'Failed to mark secure links used for order {order_id} ({link_type}): {e}')

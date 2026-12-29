@@ -9,7 +9,7 @@ from django.db import transaction as db_transaction
 from rest_framework.exceptions import ValidationError, NotFound, PermissionDenied
 
 from .models import Order, Transaction, ScriptVersion, OrderStatusHistory, Refund, OrderStatus
-from apps.notifications.services import create_notification, log_audit, generate_secure_link
+from apps.notifications.services import create_notification, log_audit, generate_secure_link, mark_secure_links_used
 from utils.email import (
     send_order_placed_email, send_payment_verified_email, send_payment_rejected_email,
     send_details_reminder_email, send_script_ready_email, send_revision_submitted_email,
@@ -360,6 +360,7 @@ def submit_questionnaire(order_id: str, answers: list, user) -> Order:
     order.user_answers = answers
     order.status = OrderStatus.ORDER_PLACED
     order.save(update_fields=['user_answers', 'status'])
+    mark_secure_links_used(order.id, 'form_fill')
 
     _record_status_change(order, old_status, OrderStatus.ORDER_PLACED, user.id, 'user', 'Questionnaire submitted')
 
@@ -598,6 +599,7 @@ def approve_script(order_id: str, user) -> Order:
         order.approved_at = timezone.now()
         order.save(update_fields=['status', 'approved_at', 'script_content'])
         _record_status_change(order, old_status, OrderStatus.DELIVERED, user.id, 'user', 'Customer approved script (Auto-delivered)')
+    mark_secure_links_used(order.id, 'script_review')
         
         try:
             send_delivered_email(order, include_script=True)
@@ -637,6 +639,7 @@ def approve_script(order_id: str, user) -> Order:
         order.approved_at = timezone.now()
         order.save(update_fields=['status', 'approved_at', 'script_content'])
         _record_status_change(order, old_status, OrderStatus.APPROVED, user.id, 'user', 'Customer approved script')
+    mark_secure_links_used(order.id, 'script_review')
 
         try:
             from apps.admin_ops.models import SiteSettings
@@ -686,6 +689,7 @@ def request_revision(order_id: str, feedback: str, user) -> Order:
     order.revision_note = feedback
     order.save(update_fields=['status', 'revision_note'])
     _record_status_change(order, old_status, OrderStatus.REVISION_REQUESTED, user.id, 'user', feedback)
+    mark_secure_links_used(order.id, 'script_review')
 
     if order.writer:
         try:

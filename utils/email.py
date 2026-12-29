@@ -2,8 +2,12 @@
 Email sending utility for Alanaatii Backend.
 Emails are sent asynchronously using background threads to prevent API delays.
 """
+import html
 import logging
+import re
 import threading
+import time
+from typing import Optional
 import resend
 from django.conf import settings
 
@@ -22,39 +26,86 @@ def get_frontend_url():
     return url.rstrip('/')
 
 
-def send_email(to: str, subject: str, text_body: str, html_body: str = None, attachments: list = None):
+def send_email(to: str, subject: str, text_body: str, html_body: Optional[str] = None, attachments: Optional[list] = None):
     """
     Send a single email in the background via Resend API.
     """
     thread = threading.Thread(
         target=_send_email_sync,
-        args=(to, subject, text_body, html_body, attachments)
+        args=(to, subject, text_body, html_body, attachments),
+        daemon=True,
     )
     thread.start()
 
 
-def _send_email_sync(to: str, subject: str, text_body: str, html_body: str = None, attachments: list = None):
+_URL_RE = re.compile(r'(https?://[^\s<]+)')
+
+
+def _build_branded_html(subject: str, text_body: str) -> str:
+    """Wrap plain-text email body in a clean Alanaatii branded HTML template with clickable links."""
+    escaped = html.escape(text_body)
+    linked = _URL_RE.sub(
+        r'<a href="\1" style="color: #9A7B2C; font-weight: 600; text-decoration: underline; word-break: break-all;">\1</a>',
+        escaped,
+    )
+    paragraphs = "".join(
+        f'<p style="margin: 0 0 14px; line-height: 1.65; color: #2D2A26; font-size: 15px;">'
+        f'{block.replace(chr(10), "<br>")}</p>'
+        for block in linked.strip().split("\n\n")
+        if block.strip()
+    )
+    safe_subject = html.escape(subject)
+    return (
+        '<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background-color:#FAF8F5;'
+        'font-family:Georgia, \'Times New Roman\', serif;">'
+        '<div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #EAE3D5;'
+        'border-radius:12px;overflow:hidden;box-shadow:0 2px 10px rgba(0,0,0,0.04);">'
+        '<div style="background:linear-gradient(135deg,#B8963E,#8C6B23);padding:22px 28px;text-align:center;">'
+        '<div style="color:#FFFFFF;font-size:22px;font-weight:700;letter-spacing:2px;">ALANAATII</div>'
+        '<div style="color:#F6EED9;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;margin-top:4px;'
+        'font-family:Arial,sans-serif;">Handcrafted Letters &amp; Stories</div>'
+        '</div>'
+        f'<div style="padding:28px;font-family:Arial,Helvetica,sans-serif;">'
+        f'<h2 style="margin:0 0 18px;font-size:18px;color:#1F1D1A;font-family:Georgia,serif;">{safe_subject}</h2>'
+        f'{paragraphs}'
+        '</div>'
+        '<div style="padding:16px 28px;background:#FAF8F5;border-top:1px solid #EAE3D5;text-align:center;'
+        'font-family:Arial,sans-serif;font-size:12px;color:#7A7368;">'
+        '&copy; Team Alanaatii &bull; Crafted with love'
+        '</div>'
+        '</div></body></html>'
+    )
+
+
+def _send_email_sync(to: str, subject: str, text_body: str, html_body: Optional[str] = None, attachments: Optional[list] = None):
     """
-    Synchronous email sending via Resend SDK.
+    Synchronous email sending via Resend SDK with retry & exponential backoff (3 attempts).
     """
-    try:
-        params = {
-            "from": settings.DEFAULT_FROM_EMAIL,
-            "to": to,
-            "subject": subject,
-            "text": text_body,
-        }
-        if html_body:
-            params["html"] = html_body
-        if attachments:
-            params["attachments"] = attachments
-            
-        r = resend.Emails.send(params)
-        logger.info(f'Email sent via Resend to {to}: {subject} | ID: {r.get("id")}')
-    except Exception as e:
-        # Log full error for debugging
-        logger.error(f'Resend API Error for {to}: {str(e)}')
-        print(f'❌ Resend Error: {str(e)}')
+    recipients = to if isinstance(to, list) else [to]
+    params = {
+        "from": settings.DEFAULT_FROM_EMAIL,
+        "to": recipients,
+        "subject": subject,
+        "text": text_body,
+        "html": html_body or _build_branded_html(subject, text_body),
+    }
+    if attachments:
+        params["attachments"] = attachments
+
+    retry_delays = (0, 2, 5)
+    last_error = None
+    for attempt, delay in enumerate(retry_delays, start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            r = resend.Emails.send(params)
+            logger.info(f'Email sent via Resend to {to} (attempt {attempt}): {subject} | ID: {r.get("id")}')
+            return
+        except Exception as e:
+            last_error = e
+            logger.warning(f'Resend API attempt {attempt}/{len(retry_delays)} failed for {to}: {str(e)}')
+
+    logger.error(f'Resend API permanently failed for {to} after {len(retry_delays)} attempts ({subject}): {str(last_error)}')
 
 
 # ─── Helper ───────────────────────────────────────────────────────────────────
@@ -110,7 +161,7 @@ def send_payment_verified_email(order):
     if order.product_type == 'letterPaper':
         subject = f'Order Placed Successfully – #{order.id} | Alanaatii'
         action_text = (
-            f'We will notify you once your order is out of delivery.\n\n'
+            f'We will notify you once your order is out for delivery.\n\n'
             f'We would love to hear your experience with Alanaatii so far:\n'
             f'{get_frontend_url()}/submit-review?order={order.id}'
         )
@@ -154,7 +205,7 @@ def send_payment_rejected_email(order, reason: str):
     send_email(order.customer_email, subject, body)
 
 
-def send_details_reminder_email(order, secure_link_url: str = None):
+def send_details_reminder_email(order, secure_link_url: Optional[str] = None):
     """Remind customer to fill in the relationship questionnaire."""
     subject = f'Action Required: Fill Order Details – #{order.id} | Alanaatii'
     link = secure_link_url or f'{get_frontend_url()}/dashboard/details/{order.id}'
@@ -168,7 +219,7 @@ def send_details_reminder_email(order, secure_link_url: str = None):
     send_email(order.customer_email, subject, body)
 
 
-def send_script_ready_email(order, secure_link_url: str = None):
+def send_script_ready_email(order, secure_link_url: Optional[str] = None):
     """Notify customer that their script is ready for review."""
     subject = f'Your Letter Script is Ready! – #{order.id} | Alanaatii'
     link = secure_link_url or f'{get_frontend_url()}/dashboard/scripts?order={order.id}'
