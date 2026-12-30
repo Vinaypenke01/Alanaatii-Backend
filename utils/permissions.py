@@ -24,6 +24,19 @@ class IsAdminUser(BasePermission):
         return bool(request.user and request.user.is_authenticated and get_role(request) == 'admin')
 
 
+class IsSuperAdmin(BasePermission):
+    """Only super_admin users can access destructive or privileged operations."""
+    message = 'Access restricted to super administrators.'
+
+    def has_permission(self, request, view):
+        return bool(
+            request.user
+            and request.user.is_authenticated
+            and get_role(request) == 'admin'
+            and getattr(request.user, 'role', None) == 'super_admin'
+        )
+
+
 class IsWriterUser(BasePermission):
     """Only writer users can access."""
     message = 'Access restricted to writers.'

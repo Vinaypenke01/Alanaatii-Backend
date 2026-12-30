@@ -86,7 +86,10 @@ def request_otp(email: str, role: str, purpose: str) -> None:
     """Generate and send OTP to user based on role."""
     from .models import Admin, Writer, OTPVerification
     from utils.email import send_otp_email
-    from rest_framework.exceptions import NotFound
+    from rest_framework.exceptions import ValidationError
+
+    if purpose not in ('reset_password', 'update_password', 'create_writer'):
+        raise ValidationError('Invalid OTP purpose.')
 
     if role == 'admin':
         model = Admin
@@ -97,11 +100,10 @@ def request_otp(email: str, role: str, purpose: str) -> None:
     else:
         raise ValueError('Invalid role for OTP request.')
 
-    try:
-        user_obj = model.objects.get(email=email)
-    except model.DoesNotExist:
-        if purpose != 'create_writer':
-            raise NotFound(f'No {role} account found with this email.')
+    if purpose != 'create_writer' and not model.objects.filter(email=email).exists():
+        # Return silently to prevent account enumeration
+        logger.info(f'OTP requested for non-existent {role} email {email}')
+        return
 
     otp_obj = OTPVerification.generate_code(email, purpose)
     send_otp_email(email, otp_obj.code, purpose, role)
@@ -113,9 +115,12 @@ def verify_otp(email: str, code: str, purpose: str) -> bool:
     from .models import OTPVerification
     from rest_framework.exceptions import ValidationError
 
-    try:
-        otp_obj = OTPVerification.objects.get(email=email, code=code, purpose=purpose)
-    except OTPVerification.DoesNotExist:
+    otp_obj = (
+        OTPVerification.objects.filter(email=email, code=code, purpose=purpose)
+        .order_by('-created_at')
+        .first()
+    )
+    if not otp_obj:
         raise ValidationError('Invalid verification code.')
 
     if otp_obj.is_expired():
@@ -127,54 +132,87 @@ def verify_otp(email: str, code: str, purpose: str) -> bool:
     return True
 
 
+def _validate_strong_password(new_password: str, user_obj) -> None:
+    from django.contrib.auth.password_validation import validate_password
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+
+    try:
+        validate_password(new_password, user=user_obj)
+    except DjangoValidationError as exc:
+        raise DRFValidationError(' '.join(exc.messages))
+
+
 def reset_password_with_otp(email: str, role: str, code: str, new_password: str) -> None:
     """Reset user password after OTP verification."""
+    from django.db import transaction as db_transaction
+    from rest_framework.exceptions import ValidationError
     from .models import Admin, Writer, OTPVerification
-    
-    verify_otp(email, code, 'reset_password')
-    
-    otp_obj = OTPVerification.objects.get(email=email, code=code, purpose='reset_password')
-    
-    if role == 'admin':
-        user_obj = Admin.objects.get(email=email)
-    elif role == 'writer':
-        user_obj = Writer.objects.get(email=email)
-    else:
-        user_obj = User.objects.get(email=email)
 
-    if user_obj.check_password(new_password):
-        from rest_framework.exceptions import ValidationError
-        raise ValidationError('New password cannot be the same as the current password.')
+    with db_transaction.atomic():
+        otp_obj = (
+            OTPVerification.objects.select_for_update()
+            .filter(email=email, code=code, purpose='reset_password')
+            .order_by('-created_at')
+            .first()
+        )
+        if not otp_obj:
+            raise ValidationError('Invalid verification code.')
+        if otp_obj.is_expired():
+            raise ValidationError('Verification code has expired.')
+        if otp_obj.is_verified:
+            raise ValidationError('This code has already been used.')
 
-    user_obj.set_password(new_password)
-    user_obj.save()
+        model = Admin if role == 'admin' else Writer if role == 'writer' else User
+        try:
+            user_obj = model.objects.get(email=email)
+        except model.DoesNotExist:
+            raise ValidationError('Invalid verification code.')
 
-    otp_obj.is_verified = True
-    otp_obj.save()
+        if user_obj.check_password(new_password):
+            raise ValidationError('New password cannot be the same as the current password.')
+
+        _validate_strong_password(new_password, user_obj)
+
+        user_obj.set_password(new_password)
+        user_obj.save()
+
+        otp_obj.is_verified = True
+        otp_obj.save(update_fields=['is_verified'])
     logger.info(f'{role.capitalize()} {email} reset password successfully')
 
 
 def update_password_with_otp(user_id: str, role: str, code: str, new_password: str) -> None:
     """Update user password from profile after OTP verification."""
+    from django.db import transaction as db_transaction
+    from rest_framework.exceptions import ValidationError
     from .models import Admin, Writer, OTPVerification
 
-    if role == 'admin':
-        user_obj = Admin.objects.get(id=user_id)
-    elif role == 'writer':
-        user_obj = Writer.objects.get(id=user_id)
-    else:
-        user_obj = User.objects.get(id=user_id)
+    model = Admin if role == 'admin' else Writer if role == 'writer' else User
+    user_obj = model.objects.get(id=user_id)
 
-    verify_otp(user_obj.email, code, 'update_password')
-    
-    if user_obj.check_password(new_password):
-        from rest_framework.exceptions import ValidationError
-        raise ValidationError('New password cannot be the same as the current password.')
-    
-    otp_obj = OTPVerification.objects.get(email=user_obj.email, code=code, purpose='update_password')
-    user_obj.set_password(new_password)
-    user_obj.save()
+    with db_transaction.atomic():
+        otp_obj = (
+            OTPVerification.objects.select_for_update()
+            .filter(email=user_obj.email, code=code, purpose='update_password')
+            .order_by('-created_at')
+            .first()
+        )
+        if not otp_obj:
+            raise ValidationError('Invalid verification code.')
+        if otp_obj.is_expired():
+            raise ValidationError('Verification code has expired.')
+        if otp_obj.is_verified:
+            raise ValidationError('This code has already been used.')
 
-    otp_obj.is_verified = True
-    otp_obj.save()
+        if user_obj.check_password(new_password):
+            raise ValidationError('New password cannot be the same as the current password.')
+
+        _validate_strong_password(new_password, user_obj)
+
+        user_obj.set_password(new_password)
+        user_obj.save()
+
+        otp_obj.is_verified = True
+        otp_obj.save(update_fields=['is_verified'])
     logger.info(f'{role.capitalize()} {user_obj.email} updated password successfully via profile')

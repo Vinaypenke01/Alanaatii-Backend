@@ -24,6 +24,14 @@ class CatalogItem(models.Model):
     description = models.TextField(blank=True, null=True)
     image_url = models.ImageField(upload_to='catalog/', blank=True, null=True)
     is_active = models.BooleanField(default=True)
+    sell_individually = models.BooleanField(
+        default=False,
+        help_text="If true, this item is displayed on the public /products store for individual purchase"
+    )
+    individual_price = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        help_text="Optional standalone price when sold individually; defaults to base price if blank"
+    )
     
     # Constraints & Compatibility (primarily for letters)
     requires_custom_length = models.BooleanField(default=False, help_text="If true, UI prompts for custom length/height")
@@ -46,7 +54,12 @@ class CatalogItem(models.Model):
         ordering = ['category', 'title']
         indexes = [
             models.Index(fields=['category', 'is_active']),
+            models.Index(fields=['is_active', 'sell_individually']),
         ]
+
+    @property
+    def effective_individual_price(self):
+        return self.individual_price if self.individual_price is not None else self.price
 
     def __str__(self):
         return f'[{self.category}] {self.title} – ₹{self.price}'

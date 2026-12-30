@@ -93,9 +93,14 @@ class AdminReviewView(APIView):
         if pk:
             Review.objects.filter(pk=pk).delete()
             return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
-        else:
-            Review.objects.all().delete()
-            return Response({'message': 'All reviews deleted.'}, status=status.HTTP_204_NO_CONTENT)
+        if getattr(request.user, 'role', None) != 'super_admin':
+            return Response({'error': True, 'message': 'Only super administrators can delete all reviews.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.query_params.get('confirm') != 'true':
+            return Response({'error': True, 'message': 'Confirmation (?confirm=true) is required to delete all reviews.'}, status=status.HTTP_400_BAD_REQUEST)
+        deleted_count, _ = Review.objects.all().delete()
+        from apps.notifications.services import log_audit
+        log_audit(str(request.user.id), 'admin', 'REVIEWS_BULK_DELETED', 'REVIEW', 'ALL', {'deleted_count': deleted_count})
+        return Response({'message': 'All reviews deleted.'}, status=status.HTTP_204_NO_CONTENT)
 
 
 class PublicFAQView(APIView):

@@ -13,6 +13,7 @@ class ProductType(models.TextChoices):
     LETTER = 'letter', 'Only Letter'
     LETTER_BOX = 'letterBox', 'Letter + Box'
     LETTER_BOX_GIFT = 'letterBoxGift', 'Letter + Box + Gift'
+    INDIVIDUAL = 'individual', 'Individual Product'
 
 
 class OrderStatus(models.TextChoices):
@@ -76,6 +77,11 @@ class Order(models.Model):
     script_package = models.ForeignKey(
         'catalog.CatalogItem', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='package_orders', limit_choices_to={'category': 'package'}
+    )
+    individual_item = models.ForeignKey(
+        'catalog.CatalogItem', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='individual_orders',
+        help_text='Standalone catalog item purchased via /products quick checkout'
     )
 
     # Order status & lifecycle
@@ -170,10 +176,16 @@ class Order(models.Model):
     @staticmethod
     def _generate_id():
         """Generate a sequential human-readable order ID starting from ORDER-2000."""
+        from django.db import connection
         prefix = 'ORDER-'
-        # Fetch existing IDs with this prefix to find the max number
+
+        # Serialize ID generation across concurrent PostgreSQL transactions
+        if connection.vendor == 'postgresql':
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_xact_lock(%s)', [88421001])
+
         existing_ids = Order.objects.filter(id__startswith=prefix).values_list('id', flat=True)
-        
+
         max_num = 1999
         for oid in existing_ids:
             try:
@@ -183,12 +195,12 @@ class Order(models.Model):
                     max_num = num
             except (ValueError, IndexError):
                 continue
-        
+
         return f'{prefix}{max_num + 1}'
 
     @property
     def can_cancel(self):
-        """Order can be cancelled if writer has not yet accepted."""
+        """Order can be cancelled if writer has not yet accepted and it is not terminal."""
         blocked_statuses = [
             OrderStatus.ACCEPTED_BY_WRITER,
             OrderStatus.SCRIPT_SUBMITTED,
@@ -198,6 +210,8 @@ class Order(models.Model):
             OrderStatus.UNDER_WRITING,
             OrderStatus.OUT_FOR_DELIVERY,
             OrderStatus.DELIVERED,
+            OrderStatus.CANCELLED,
+            OrderStatus.REFUNDED,
         ]
         return self.status not in blocked_statuses
 

@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from utils.permissions import IsAdminUser
-from utils.cache_keys import CATALOG_ALL, CATALOG_CAT, CATALOG_TTL
+from utils.cache_keys import CATALOG_ALL, CATALOG_INDIVIDUAL, CATALOG_CAT, CATALOG_TTL
 from .models import CatalogItem
 from .serializers import CatalogItemSerializer, CatalogItemCreateSerializer
 from . import services
@@ -19,18 +19,33 @@ class CatalogListView(APIView):
 
     def get(self, request):
         from django.core.cache import cache
+        from .models import CatalogCategory
 
         category = request.query_params.get('category')
         compatible_with = request.query_params.get('compatible_with')
+        sell_individually = request.query_params.get('sell_individually', '').lower() == 'true'
+
+        if category and category not in CatalogCategory.values:
+            return Response({'error': True, 'message': 'Invalid catalog category.'}, status=400)
 
         # Only cache simple requests — compatible_with is order-specific & must stay fresh
-        if not compatible_with:
-            cache_key = CATALOG_CAT.format(category=category) if category else CATALOG_ALL
+        use_cache = not compatible_with and not (sell_individually and category)
+        cache_key = None
+        if use_cache:
+            if sell_individually:
+                cache_key = CATALOG_INDIVIDUAL
+            elif category:
+                cache_key = CATALOG_CAT.format(category=category)
+            else:
+                cache_key = CATALOG_ALL
             cached_data = cache.get(cache_key)
             if cached_data is not None:
                 return Response(cached_data)
 
         qs = CatalogItem.objects.filter(is_active=True).prefetch_related('compatible_boxes')
+
+        if sell_individually:
+            qs = qs.filter(sell_individually=True)
 
         if category:
             qs = qs.filter(category=category)
@@ -46,7 +61,7 @@ class CatalogListView(APIView):
         qs = qs.order_by('category', 'title')
         data = CatalogItemSerializer(qs, many=True, context={'request': request}).data
 
-        if not compatible_with:
+        if use_cache and cache_key:
             cache.set(cache_key, data, CATALOG_TTL)
 
         return Response(data)
@@ -56,13 +71,17 @@ class AdminCatalogSummaryView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
+        from django.db.models import Count
         from .models import CatalogCategory
-        summary = {}
-        for code, label in CatalogCategory.choices:
-            summary[code] = {
-                'label': label,
-                'count': CatalogItem.objects.filter(category=code).count()
-            }
+        counts = dict(
+            CatalogItem.objects.values('category')
+            .annotate(total=Count('id'))
+            .values_list('category', 'total')
+        )
+        summary = {
+            code: {'label': label, 'count': counts.get(code, 0)}
+            for code, label in CatalogCategory.choices
+        }
         return Response(summary)
 
 

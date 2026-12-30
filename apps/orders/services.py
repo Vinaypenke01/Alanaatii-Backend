@@ -74,15 +74,29 @@ def calculate_order_total(data: dict) -> dict:
             from apps.admin_ops.models import SiteSettings
             breakdown['express_price'] = Decimal('100')  # default express fee
 
+    elif product_type == 'individual':
+        item_id = data.get('individual_item')
+        unit_price = Decimal('0')
+        if item_id:
+            try:
+                item_obj = CatalogItem.objects.get(id=item_id, is_active=True)
+                unit_price = item_obj.effective_individual_price
+            except CatalogItem.DoesNotExist:
+                unit_price = Decimal('0')
+        qty = max(1, int(data.get('paper_quantity') or 1))
+        breakdown['base_price'] = unit_price * qty
+        breakdown['pincode_fee'] = get_pincode_fee(data.get('pincode', ''))
+
     elif product_type == 'letterPaper':
         paper_price = get_price(data.get('paper'))
-        qty = int(data.get('paper_quantity', 1))
+        qty = max(1, int(data.get('paper_quantity') or 1))
         breakdown['base_price'] = paper_price * qty
         breakdown['pincode_fee'] = get_pincode_fee(data.get('pincode', ''))
 
     else:
         letter_price = get_price(data.get('letter_theme'))
-        qty = int(data.get('custom_letter_length') or 1)
+        raw_len = data.get('custom_letter_length')
+        qty = max(1, int(raw_len)) if raw_len not in (None, '') else 1
         breakdown['base_price'] = letter_price * qty
         
         breakdown['style_price'] = get_price(data.get('text_style'))
@@ -125,16 +139,23 @@ def create_order(data: dict, user=None) -> Order:
 
     breakdown = calculate_order_total(data)
 
-    # Resolve coupon FK
+    # Resolve & lock coupon FK (re-validate under lock to prevent max_uses race)
     coupon_obj = None
     coupon_code = data.get('coupon_code')
-    if coupon_code:
+    if coupon_code and breakdown.get('discount_amt', Decimal('0')) > 0:
+        from django.db.models import F
         try:
-            coupon_obj = Coupon.objects.get(code__iexact=coupon_code, is_active=True)
-            coupon_obj.current_uses += 1
-            coupon_obj.save(update_fields=['current_uses'])
+            coupon_obj = Coupon.objects.select_for_update().get(code__iexact=coupon_code, is_active=True)
+            now = timezone.now()
+            if (
+                (coupon_obj.max_uses is not None and coupon_obj.current_uses >= coupon_obj.max_uses)
+                or (coupon_obj.valid_from and now < coupon_obj.valid_from)
+                or (coupon_obj.valid_until and now > coupon_obj.valid_until)
+            ):
+                raise ValidationError('This coupon is no longer valid or has reached its usage limit.')
+            Coupon.objects.filter(pk=coupon_obj.pk).update(current_uses=F('current_uses') + 1)
         except Coupon.DoesNotExist:
-            pass
+            coupon_obj = None
 
     order = Order(
         product_type=data['product_type'],
@@ -162,7 +183,7 @@ def create_order(data: dict, user=None) -> Order:
     )
 
     # Set FK catalog items
-    for field in ['letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package']:
+    for field in ['letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package', 'individual_item']:
         val = data.get(field)
         if val:
             setattr(order, f'{field}_id', val)
@@ -250,12 +271,17 @@ def verify_payment(transaction_id: str, bank_txn_id: str, admin) -> Order:
     from apps.admin_ops.models import SiteSettings
 
     try:
-        txn = Transaction.objects.select_related('order').get(id=transaction_id)
+        txn = Transaction.objects.select_for_update().select_related('order').get(id=transaction_id)
     except Transaction.DoesNotExist:
         raise NotFound('Transaction not found.')
 
     if txn.status == 'verified':
         raise ValidationError('Payment already verified.')
+
+    if bank_txn_id and Transaction.objects.filter(
+        bank_transaction_id__iexact=bank_txn_id, status='verified'
+    ).exclude(id=txn.id).exists():
+        raise ValidationError('This Bank Reference Number (UTR) has already been used to verify another order.')
 
     order = txn.order
     old_status = order.status
@@ -266,9 +292,9 @@ def verify_payment(transaction_id: str, bank_txn_id: str, admin) -> Order:
     txn.save(update_fields=['status', 'bank_transaction_id', 'verified_by', 'updated_at'])
 
     # Determine next status
-    # letterPaper never needs a questionnaire -> ORDER_PLACED
+    # letterPaper & individual standalone products never need a questionnaire -> ORDER_PLACED
     # others: if answers missing -> AWAITING_DETAILS, else -> ORDER_PLACED
-    if order.product_type == 'letterPaper':
+    if order.product_type in ('letterPaper', 'individual'):
         new_status = OrderStatus.ORDER_PLACED
     elif not order.user_answers:
         new_status = OrderStatus.AWAITING_DETAILS
@@ -309,9 +335,12 @@ def verify_payment(transaction_id: str, bank_txn_id: str, admin) -> Order:
 def reject_payment(transaction_id: str, reason: str, admin) -> Order:
     """Admin rejects payment screenshot."""
     try:
-        txn = Transaction.objects.select_related('order').get(id=transaction_id)
+        txn = Transaction.objects.select_for_update().select_related('order').get(id=transaction_id)
     except Transaction.DoesNotExist:
         raise NotFound('Transaction not found.')
+
+    if txn.status == 'verified':
+        raise ValidationError('Cannot reject an already verified payment.')
 
     order = txn.order
     old_status = order.status
@@ -353,7 +382,7 @@ def submit_questionnaire(order_id: str, answers: list, user) -> Order:
     if order.status != OrderStatus.AWAITING_DETAILS:
         raise ValidationError('Order is not waiting for details.')
 
-    if order.user and order.user != user:
+    if not order.user or order.user != user:
         raise PermissionDenied('This order does not belong to you.')
 
     old_status = order.status
@@ -509,10 +538,16 @@ def reassign_order(order_id: str, exclude_writer_id: str, admin) -> 'WriterAssig
 @db_transaction.atomic
 def submit_script(order_id: str, content: str, writer_note: str, writer) -> ScriptVersion:
     """Writer submits a script draft — creates ScriptVersion, advances to customer_review."""
-    order = get_order_or_404(order_id)
+    try:
+        order = Order.objects.select_for_update().get(id=order_id)
+    except Order.DoesNotExist:
+        raise NotFound(f'Order {order_id} not found.')
 
     if str(order.writer_id) != str(writer.id):
         raise PermissionDenied('You are not assigned to this order.')
+
+    if order.status not in [OrderStatus.ACCEPTED_BY_WRITER, OrderStatus.REVISION_REQUESTED]:
+        raise ValidationError('Scripts can only be submitted for accepted or revision-requested orders.')
 
     # Auto-increment version
     last_version = order.script_versions.order_by('-version_num').first()
@@ -584,7 +619,7 @@ def approve_script(order_id: str, user) -> Order:
     if order.status not in [OrderStatus.CUSTOMER_REVIEW, OrderStatus.REVISION_REQUESTED]:
         raise ValidationError('Order is not in review state.')
 
-    if order.user and order.user != user:
+    if not order.user or order.user != user:
         raise PermissionDenied('This order does not belong to you.')
 
     # Copy latest script content to order
@@ -599,7 +634,7 @@ def approve_script(order_id: str, user) -> Order:
         order.approved_at = timezone.now()
         order.save(update_fields=['status', 'approved_at', 'script_content'])
         _record_status_change(order, old_status, OrderStatus.DELIVERED, user.id, 'user', 'Customer approved script (Auto-delivered)')
-    mark_secure_links_used(order.id, 'script_review')
+        mark_secure_links_used(order.id, 'script_review')
         
         try:
             send_delivered_email(order, include_script=True)
@@ -639,7 +674,7 @@ def approve_script(order_id: str, user) -> Order:
         order.approved_at = timezone.now()
         order.save(update_fields=['status', 'approved_at', 'script_content'])
         _record_status_change(order, old_status, OrderStatus.APPROVED, user.id, 'user', 'Customer approved script')
-    mark_secure_links_used(order.id, 'script_review')
+        mark_secure_links_used(order.id, 'script_review')
 
         try:
             from apps.admin_ops.models import SiteSettings
@@ -681,7 +716,7 @@ def request_revision(order_id: str, feedback: str, user) -> Order:
     if order.status != OrderStatus.CUSTOMER_REVIEW:
         raise ValidationError('Order is not in customer review state.')
 
-    if order.user and order.user != user:
+    if not order.user or order.user != user:
         raise PermissionDenied('This order does not belong to you.')
 
     old_status = order.status
@@ -711,7 +746,8 @@ def request_revision(order_id: str, feedback: str, user) -> Order:
         try:
             assignment = WriterAssignment.objects.get(order=order, writer=order.writer, status='accepted')
             assignment.submission_due_at = timezone.now() + timezone.timedelta(hours=24)
-            assignment.save(update_fields=['submission_due_at'])
+            assignment.deadline_notified = False
+            assignment.save(update_fields=['submission_due_at', 'deadline_notified'])
         except Exception as e:
             logger.error(f'Failed to set revision deadline for {order_id}: {e}')
 
@@ -750,7 +786,13 @@ def request_revision(order_id: str, feedback: str, user) -> Order:
 @db_transaction.atomic
 def admin_update_order_status(order_id: str, new_status: str, admin, note: str = None, extra_data: dict = None) -> Order:
     """Generic admin order status update with validation."""
-    order = get_order_or_404(order_id)
+    if new_status not in OrderStatus.values:
+        raise ValidationError(f'Invalid order status: {new_status}')
+
+    try:
+        order = Order.objects.select_for_update().get(id=order_id)
+    except Order.DoesNotExist:
+        raise NotFound(f'Order {order_id} not found.')
     old_status = order.status
 
     update_fields = ['status']
@@ -802,6 +844,9 @@ def cancel_order(order_id: str, requester, role: str = 'user') -> Order:
     """Cancel an order. Blocked once writer has accepted."""
     order = get_order_or_404(order_id)
 
+    if role == 'user' and (not order.user or order.user != requester):
+        raise PermissionDenied('This order does not belong to you.')
+
     if not order.can_cancel:
         raise ValidationError('This order cannot be cancelled once the writer has accepted it.')
 
@@ -816,16 +861,23 @@ def cancel_order(order_id: str, requester, role: str = 'user') -> Order:
 
 @db_transaction.atomic
 def process_refund(order_id: str, amount: Decimal, reason: str, admin) -> Refund:
-    """Create and process a refund record."""
-    order = get_order_or_404(order_id)
+    """Create a pending refund record (order transitions to refunded when completed)."""
+    try:
+        order = Order.objects.select_for_update().get(id=order_id)
+    except Order.DoesNotExist:
+        raise NotFound(f'Order {order_id} not found.')
+
+    if amount <= Decimal('0') or amount > order.total_amount:
+        raise ValidationError(f'Refund amount must be between 0.01 and {order.total_amount}.')
+
+    if Refund.objects.filter(order=order, status__in=['pending', 'completed']).exists():
+        raise ValidationError('A pending or completed refund already exists for this order.')
 
     refund = Refund.objects.create(
         order=order, amount=amount, reason=reason,
         status='pending', processed_by=admin,
     )
 
-    order.status = OrderStatus.REFUNDED
-    order.save(update_fields=['status'])
     log_audit(str(admin.id), 'admin', 'REFUND_CREATED', 'ORDER', order.id,
               {'amount': str(amount), 'reason': reason})
     return refund

@@ -98,7 +98,7 @@ class UserAddressViewSet(APIView):
         return Response(serializer.data)
 
     def post(self, request):
-        serializer = UserAddressSerializer(data=request.data)
+        serializer = UserAddressSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save(user=request.user)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -181,12 +181,15 @@ class OTPRequestView(APIView):
     role = 'admin'
 
     def post(self, request):
+        from utils.permissions import get_role
         email = request.data.get('email')
         purpose = request.data.get('purpose', 'reset_password')
         if not email:
             return Response({'error': True, 'message': 'Email is required.'}, status=400)
+        if purpose == 'create_writer' and not (request.user and request.user.is_authenticated and get_role(request) == 'admin'):
+            return Response({'error': True, 'message': 'Admin authentication required for writer onboarding OTP.'}, status=403)
         services.request_otp(email, self.role, purpose)
-        return Response({'message': 'OTP sent to your email.'})
+        return Response({'message': 'If an eligible account exists, an OTP has been sent to the email.'})
 
 
 class PasswordResetView(APIView):
@@ -237,6 +240,8 @@ class ChangePasswordView(APIView):
         user = request.user
         if not user.check_password(current_password):
             return Response({'error': True, 'message': 'Current password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        services._validate_strong_password(new_password, user)
             
         user.set_password(new_password)
         user.save()
@@ -274,7 +279,7 @@ class CustomerResetPasswordView(PasswordResetView):
     role = 'user'
 
 class CustomerUpdatePasswordView(PasswordUpdateView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsCustomerUser]
     role = 'user'
 
 

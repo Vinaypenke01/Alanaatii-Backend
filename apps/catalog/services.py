@@ -40,7 +40,8 @@ def update_catalog_item(item_id: str, data: dict, admin) -> 'CatalogItem':
     for attr, val in data.items():
         setattr(item, attr, val)
     item.save()
-    log_audit(str(admin.id), 'admin', 'CATALOG_ITEM_UPDATED', 'CATALOG', str(item.id), data)
+    safe_changes = {k: (v if isinstance(v, (str, int, float, bool, type(None))) else str(v)) for k, v in data.items()}
+    log_audit(str(admin.id), 'admin', 'CATALOG_ITEM_UPDATED', 'CATALOG', str(item.id), safe_changes)
     return item
 
 

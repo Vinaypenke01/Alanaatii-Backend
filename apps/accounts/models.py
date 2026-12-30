@@ -3,11 +3,11 @@ Accounts app — User, Writer, Admin models.
 Uses three separate AbstractBaseUser subclasses for clean separation.
 JWT tokens carry a 'role' claim to distinguish between portals.
 """
+import secrets
 import uuid
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
 from django.utils import timezone
-import random
 
 
 class OTPVerification(models.Model):
@@ -31,7 +31,9 @@ class OTPVerification(models.Model):
 
     @classmethod
     def generate_code(cls, email, purpose):
-        code = str(random.randint(100000, 999999))
+        # Invalidate any prior unused codes for the same email & purpose
+        cls.objects.filter(email=email, purpose=purpose, is_verified=False).update(is_verified=True)
+        code = str(secrets.randbelow(900000) + 100000)
         return cls.objects.create(email=email, code=code, purpose=purpose)
 
     def __str__(self):

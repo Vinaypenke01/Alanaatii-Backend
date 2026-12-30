@@ -65,6 +65,9 @@ class GoogleLoginSerializer(serializers.Serializer):
         client_id = settings.GOOGLE_CLIENT_ID
         has_consented = data.get('has_consented', False)
 
+        if not client_id:
+            raise serializers.ValidationError('Google Sign-In is not configured on the server.')
+
         try:
             id_info = google_id_token.verify_oauth2_token(
                 raw_token,
@@ -73,6 +76,9 @@ class GoogleLoginSerializer(serializers.Serializer):
             )
         except ValueError as e:
             raise serializers.ValidationError(f'Invalid Google token: {str(e)}')
+
+        if not id_info.get('email_verified'):
+            raise serializers.ValidationError('Google account email is not verified.')
 
         # Google guarantees these are present when verification passes
         google_sub = id_info['sub']          # Unique stable Google user ID
@@ -388,7 +394,7 @@ class WriterProfileSerializer(serializers.ModelSerializer):
             'assigned_count', 'pending_response_count', 'active_scripts_count', 
             'pending_revisions_count', 'rejected_count', 'approved_count', 'delayed_submissions_count'
         ]
-        read_only_fields = ['id', 'email']
+        read_only_fields = ['id', 'email', 'status', 'delayed_submissions_count']
 
     @extend_schema_field(serializers.IntegerField())
     def get_assigned_count(self, obj):

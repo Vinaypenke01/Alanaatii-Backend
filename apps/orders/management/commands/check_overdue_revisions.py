@@ -23,43 +23,62 @@ class Command(BaseCommand):
         reassigned_count = 0
         
         for order in orders:
-            # 2. Find when it was put into 'revision_requested' status
-            latest_history = OrderStatusHistory.objects.filter(
-                order=order, 
-                new_status=OrderStatus.REVISION_REQUESTED
-            ).order_by('-created_at').first()
-            
-            if latest_history and latest_history.created_at < threshold:
+            active_assignment = WriterAssignment.objects.filter(
+                order=order,
+                writer=order.writer,
+                status=AssignmentStatus.ACCEPTED,
+            ).first() if order.writer else None
+
+            is_overdue = False
+            if active_assignment and active_assignment.submission_due_at:
+                is_overdue = active_assignment.submission_due_at < now
+            else:
+                latest_history = OrderStatusHistory.objects.filter(
+                    order=order,
+                    new_status=OrderStatus.REVISION_REQUESTED,
+                ).order_by('-created_at').first()
+                is_overdue = bool(latest_history and latest_history.created_at < threshold)
+
+            if is_overdue:
                 with transaction.atomic():
-                    old_writer = order.writer
-                    
+                    locked_order = Order.objects.select_for_update().get(pk=order.pk)
+                    if locked_order.status != OrderStatus.REVISION_REQUESTED:
+                        continue
+
+                    old_writer = locked_order.writer
                     if old_writer:
-                        # Increment penalty for the writer
-                        old_writer.delayed_submissions_count += 1
-                        old_writer.save(update_fields=['delayed_submissions_count'])
-                        
-                        # Cancel their assignment
+                        from django.db.models import F
+                        from apps.accounts.models import Writer
+                        Writer.objects.filter(pk=old_writer.pk).update(
+                            delayed_submissions_count=F('delayed_submissions_count') + 1
+                        )
                         WriterAssignment.objects.filter(
-                            order=order, 
-                            writer=old_writer, 
-                            status=AssignmentStatus.ACCEPTED
+                            order=locked_order,
+                            writer=old_writer,
+                            status=AssignmentStatus.ACCEPTED,
                         ).update(status=AssignmentStatus.CANCELLED)
-                    
-                    # Log the status change
+
                     OrderStatusHistory.objects.create(
-                        order=order,
+                        order=locked_order,
                         old_status=OrderStatus.REVISION_REQUESTED,
                         new_status=OrderStatus.ORDER_PLACED,
                         changed_by_role='system',
-                        note='Automatically pulled from writer due to 24-hour revision SLA breach.'
+                        note='Automatically pulled from writer due to 24-hour revision SLA breach.',
                     )
-                    
-                    # 3. Pull the order back to the unassigned pool
-                    order.writer = None
-                    order.status = OrderStatus.ORDER_PLACED
-                    order.save(update_fields=['writer', 'status'])
-                    
+
+                    locked_order.writer = None
+                    locked_order.status = OrderStatus.ORDER_PLACED
+                    locked_order.save(update_fields=['writer', 'status'])
+
+                    from apps.writers.services import _notify_active_admins
+                    _notify_active_admins(
+                        ntype='revision',
+                        title='Overdue Revision Unassigned',
+                        message=f'Order {locked_order.id} was automatically returned to the unassigned pool after a 24h revision SLA breach.',
+                        order_id=locked_order.id,
+                    )
+
                     reassigned_count += 1
-                    self.stdout.write(f"Order {order.id} pulled from {old_writer.full_name if old_writer else 'Unknown'} and set back to ORDER_PLACED.")
+                    self.stdout.write(f"Order {locked_order.id} pulled from {old_writer.full_name if old_writer else 'Unknown'} and set back to ORDER_PLACED.")
         
         self.stdout.write(f"Finished. Reassigned {reassigned_count} overdue orders.")

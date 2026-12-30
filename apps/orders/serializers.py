@@ -17,6 +17,7 @@ class OrderCreateSerializer(serializers.ModelSerializer):
     # Customer provides these during checkout
     coupon_code = serializers.CharField(required=False, allow_blank=True)
     express_script = serializers.BooleanField(required=False, default=False)
+    paper_quantity = serializers.IntegerField(required=False, default=1, min_value=1)
     custom_letter_length = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     # Catalog FK ids
     letter_theme = serializers.UUIDField(required=False, allow_null=True)
@@ -25,6 +26,18 @@ class OrderCreateSerializer(serializers.ModelSerializer):
     box = serializers.UUIDField(required=False, allow_null=True)
     gift = serializers.UUIDField(required=False, allow_null=True)
     script_package = serializers.UUIDField(required=False, allow_null=True)
+    individual_item = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_custom_letter_length(self, value):
+        if value in (None, ''):
+            return value
+        try:
+            parsed = int(str(value).strip())
+        except (ValueError, TypeError):
+            raise serializers.ValidationError('Custom letter length must be a whole number.')
+        if parsed < 1:
+            raise serializers.ValidationError('Custom letter length must be at least 1.')
+        return str(parsed)
 
     class Meta:
         model = Order
@@ -33,7 +46,7 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             'recipient_name', 'recipient_country_code', 'recipient_phone', 'primary_contact', 'relation',
             'address', 'city', 'pincode', 'message_content', 'special_notes', 'paper_quantity',
             'delivery_date', 'coupon_code', 'express_script', 'custom_letter_length',
-            'letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package'
+            'letter_theme', 'text_style', 'paper', 'box', 'gift', 'script_package', 'individual_item'
         ]
         read_only_fields = ['id']
 
@@ -267,7 +280,7 @@ class RevisionRequestSerializer(serializers.Serializer):
 
 
 class OrderStatusUpdateSerializer(serializers.Serializer):
-    new_status = serializers.CharField(required=True)
+    new_status = serializers.ChoiceField(choices=OrderStatus.choices, required=True)
     note = serializers.CharField(required=False, allow_blank=True)
     tracking_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     courier_name = serializers.CharField(required=False, allow_blank=True, allow_null=True)

@@ -39,5 +39,8 @@ class RoleBasedJWTAuthentication(JWTAuthentication):
             
         if not user.is_active:
             raise AuthenticationFailed(_("User is inactive"), code="user_inactive")
-            
+
+        if role == 'writer' and getattr(user, 'status', 'active') != 'active':
+            raise AuthenticationFailed(_("Writer account is inactive"), code="writer_inactive")
+
         return user

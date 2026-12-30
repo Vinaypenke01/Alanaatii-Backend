@@ -30,45 +30,48 @@ class PricingOverviewView(APIView):
         })
 
     def put(self, request):
+        from django.db import transaction as db_transaction
+        from apps.accounts.models import Admin
+
         day_rules_data = request.data.get('day_rules', [])
         pincode_rules_data = request.data.get('pincode_rules', [])
         default_delivery_fee = request.data.get('default_delivery_fee')
-        
-        from apps.accounts.models import Admin
-        admin = Admin.objects.get(id=request.user.id)
-        
-        # 0. Update Default Delivery Fee
-        if default_delivery_fee is not None:
-            settings = SiteSettings.get()
-            settings.default_delivery_fee = default_delivery_fee
-            settings.save()
 
-        # 1. Update Day Rules
-        PricingDayRule.objects.all().delete()
-        for item in day_rules_data:
-            days_limit = item.get('days_limit') or item.get('days')
-            extra_charge = item.get('extra_charge') or item.get('charge')
-            
-            if days_limit is not None and extra_charge is not None:
-                PricingDayRule.objects.create(
-                    days_limit=days_limit,
-                    extra_charge=extra_charge,
-                    created_by=admin
-                )
-            
-        # 2. Update Pincode Rules
-        PincodeRule.objects.all().delete()
-        for item in pincode_rules_data:
-            zip_prefix = item.get('zip_prefix') or item.get('prefix')
-            delivery_fee = item.get('delivery_fee') or item.get('charge')
-            
-            if zip_prefix is not None and delivery_fee is not None:
-                PincodeRule.objects.create(
-                    zip_prefix=zip_prefix,
-                    delivery_fee=delivery_fee,
-                    created_by=admin
-                )
-            
+        admin = Admin.objects.get(id=request.user.id)
+
+        with db_transaction.atomic():
+            # 0. Update Default Delivery Fee
+            if default_delivery_fee is not None:
+                settings = SiteSettings.get()
+                settings.default_delivery_fee = default_delivery_fee
+                settings.save()
+
+            # 1. Update Day Rules
+            PricingDayRule.objects.all().delete()
+            for item in day_rules_data:
+                days_limit = item.get('days_limit') if item.get('days_limit') is not None else item.get('days')
+                extra_charge = item.get('extra_charge') if item.get('extra_charge') is not None else item.get('charge')
+
+                if days_limit is not None and extra_charge is not None:
+                    PricingDayRule.objects.create(
+                        days_limit=days_limit,
+                        extra_charge=extra_charge,
+                        created_by=admin
+                    )
+
+            # 2. Update Pincode Rules
+            PincodeRule.objects.all().delete()
+            for item in pincode_rules_data:
+                zip_prefix = item.get('zip_prefix') if item.get('zip_prefix') is not None else item.get('prefix')
+                delivery_fee = item.get('delivery_fee') if item.get('delivery_fee') is not None else item.get('charge')
+
+                if zip_prefix is not None and delivery_fee is not None:
+                    PincodeRule.objects.create(
+                        zip_prefix=zip_prefix,
+                        delivery_fee=delivery_fee,
+                        created_by=admin
+                    )
+
         return self.get(request)
 
 
@@ -270,9 +273,14 @@ class AdminSupportMessageView(APIView):
         if pk:
             SupportMessage.objects.filter(pk=pk).delete()
             return Response({'message': 'Deleted.'}, status=status.HTTP_204_NO_CONTENT)
-        else:
-            SupportMessage.objects.all().delete()
-            return Response({'message': 'All support inquiries deleted.'}, status=status.HTTP_204_NO_CONTENT)
+        if getattr(request.user, 'role', None) != 'super_admin':
+            return Response({'error': True, 'message': 'Only super administrators can delete all support inquiries.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.query_params.get('confirm') != 'true':
+            return Response({'error': True, 'message': 'Confirmation (?confirm=true) is required to delete all support inquiries.'}, status=status.HTTP_400_BAD_REQUEST)
+        deleted_count, _ = SupportMessage.objects.all().delete()
+        from apps.notifications.services import log_audit
+        log_audit(str(request.user.id), 'admin', 'SUPPORT_BULK_DELETED', 'SUPPORT_MESSAGE', 'ALL', {'deleted_count': deleted_count})
+        return Response({'message': 'All support inquiries deleted.'}, status=status.HTTP_204_NO_CONTENT)
 
 
 
@@ -280,7 +288,13 @@ class AdminBulkDeleteOrdersView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def post(self, request):
+        if getattr(request.user, 'role', None) != 'super_admin':
+            return Response({'error': True, 'message': 'Only super administrators can perform a factory reset.'}, status=status.HTTP_403_FORBIDDEN)
+        if request.data.get('confirmation') != 'DELETE ALL ORDERS':
+            return Response({'error': True, 'message': 'Invalid confirmation phrase. Send {"confirmation": "DELETE ALL ORDERS"}.'}, status=status.HTTP_400_BAD_REQUEST)
         count = services.wipe_all_orders_data()
+        from apps.notifications.services import log_audit
+        log_audit(str(request.user.id), 'admin', 'FACTORY_RESET_ORDERS', 'ORDER', 'ALL', {'deleted_count': count})
         return Response({
             'message': 'Factory reset complete. All order data has been wiped.',
             'deleted_count': count

@@ -28,7 +28,7 @@ logger = logging.getLogger('apps')
 # ─── Customer: Order Lifecycle ────────────────────────────────────────────────
 
 class OrderCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsCustomerUser]
 
     def post(self, request):
         serializer = OrderCreateSerializer(data=request.data)
@@ -140,9 +140,23 @@ class PaymentScreenshotUploadView(APIView):
         if file.size > 5 * 1024 * 1024:
             return Response({'error': True, 'message': 'File size too large. Maximum is 5MB.'}, status=400)
 
+        # Validate actual image contents with Pillow and sanitize filename
+        import uuid as uuid_lib
+        from PIL import Image, UnidentifiedImageError
+        try:
+            img = Image.open(file)
+            img.verify()
+            img_format = (img.format or 'PNG').lower()
+            ext = 'jpg' if img_format == 'jpeg' else img_format
+            if ext not in ('jpg', 'png', 'webp', 'gif'):
+                return Response({'error': True, 'message': 'Unsupported image format. Upload PNG, JPG, or WEBP.'}, status=400)
+            file.seek(0)
+        except (UnidentifiedImageError, Exception):
+            return Response({'error': True, 'message': 'Invalid image file. Please upload a valid screenshot.'}, status=400)
+
         # Save file to Cloudinary (via default_storage)
         from django.core.files.storage import default_storage
-        filename = f'payment_screenshots/{order_id}_{timezone.now().strftime("%Y%m%d%H%M%S")}_{file.name}'
+        filename = f'payment_screenshots/{order_id}_{timezone.now().strftime("%Y%m%d%H%M%S")}_{uuid_lib.uuid4().hex[:8]}.{ext}'
         saved_path = default_storage.save(filename, file)
         file_url = default_storage.url(saved_path)
 
@@ -184,8 +198,18 @@ class WriterDraftView(APIView):
     """Auto-save draft endpoint."""
     permission_classes = [IsAuthenticated, IsWriterUser]
 
+    @staticmethod
+    def _ensure_assigned(order_id, writer):
+        from apps.writers.models import WriterAssignment
+        return WriterAssignment.objects.filter(
+            order_id=order_id,
+            writer=writer,
+        ).exclude(status__in=['declined', 'cancelled']).exists()
+
     def get(self, request, order_id):
         from apps.writers.models import WriterDraft
+        if not self._ensure_assigned(order_id, request.user):
+            return Response({'error': True, 'message': 'You are not assigned to this order.'}, status=403)
         try:
             draft = WriterDraft.objects.get(order_id=order_id, writer=request.user)
             return Response({'draft_content': draft.draft_content, 'last_saved_at': draft.last_saved_at})
@@ -194,6 +218,8 @@ class WriterDraftView(APIView):
 
     def put(self, request, order_id):
         from apps.writers.models import WriterDraft
+        if not self._ensure_assigned(order_id, request.user):
+            return Response({'error': True, 'message': 'You are not assigned to this order.'}, status=403)
         content = request.data.get('draft_content', '')
         draft, _ = WriterDraft.objects.update_or_create(
             order_id=order_id, writer=request.user,
@@ -209,9 +235,21 @@ class WriterOrderListView(APIView):
     def get(self, request):
         from apps.writers.models import WriterAssignment
         status_filter = request.query_params.get('status', 'accepted')
-        assignments = WriterAssignment.objects.filter(
-            writer=request.user, status=status_filter
-        ).select_related('order').order_by('-assigned_at')
+        assignments = (
+            WriterAssignment.objects.filter(writer=request.user, status=status_filter)
+            .select_related(
+                'order',
+                'order__paper',
+                'order__letter_theme',
+                'order__text_style',
+                'order__box',
+                'order__gift',
+                'order__script_package',
+                'order__writer',
+            )
+            .prefetch_related('order__assignments')
+            .order_by('-assigned_at')
+        )
         data = [
             {
                 'assignment_id': str(a.id),
@@ -471,10 +509,10 @@ class AdminScriptTrackingView(APIView):
                 'delivered'
             ]
         ).exclude(
-            product_type='letterPaper'
+            product_type__in=['letterPaper', 'individual']
         ).select_related(
             'paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer'
-        ).prefetch_related('assignments').order_by('delivery_date', 'created_at')
+        ).prefetch_related('assignments__writer').order_by('delivery_date', 'created_at')
 
         # Add any date filters if present
         start_date = request.query_params.get('start_date')
@@ -608,7 +646,7 @@ class AdminRefundListCreateView(APIView):
         ser.is_valid(raise_exception=True)
         admin = Admin.objects.get(id=request.user.id)
         refund = services.process_refund(
-            ser.validated_data['order_id'],
+            ser.validated_data['order'].id,
             Decimal(str(ser.validated_data['amount'])),
             ser.validated_data['reason'],
             admin,
@@ -620,16 +658,43 @@ class AdminRefundUpdateView(APIView):
     permission_classes = [IsAuthenticated, IsAdminUser]
 
     def patch(self, request, pk):
-        try:
-            refund = Refund.objects.get(pk=pk)
-        except Refund.DoesNotExist:
-            return Response({'error': True, 'message': 'Refund not found.'}, status=404)
+        from django.db import transaction as db_transaction
+        from apps.notifications.services import log_audit
+        from .models import OrderStatusHistory
+
         refund_status = request.data.get('status')
-        if refund_status in ['completed', 'rejected']:
+        if refund_status not in ['completed', 'rejected']:
+            return Response({'error': True, 'message': 'Invalid refund status.'}, status=400)
+
+        with db_transaction.atomic():
+            try:
+                refund = Refund.objects.select_for_update().select_related('order').get(pk=pk)
+            except Refund.DoesNotExist:
+                return Response({'error': True, 'message': 'Refund not found.'}, status=404)
+
+            if refund.status != 'pending':
+                return Response({'error': True, 'message': f'Refund is already {refund.status}.'}, status=400)
+
             refund.status = refund_status
             if refund_status == 'completed':
                 refund.processed_at = timezone.now()
+                order = refund.order
+                old_status = order.status
+                order.status = OrderStatus.REFUNDED
+                order.save(update_fields=['status'])
+                OrderStatusHistory.objects.create(
+                    order=order,
+                    old_status=old_status,
+                    new_status=OrderStatus.REFUNDED,
+                    changed_by_id=str(request.user.id),
+                    changed_by_role='admin',
+                    note=f'Refund completed (₹{refund.amount})',
+                )
             refund.save(update_fields=['status', 'processed_at'])
+            log_audit(
+                str(request.user.id), 'admin', f'REFUND_{refund_status.upper()}',
+                'REFUND', str(refund.id), {'order_id': refund.order_id, 'amount': str(refund.amount)},
+            )
         return Response(RefundSerializer(refund).data)
 
 
@@ -713,6 +778,7 @@ class AdminAnalyticsView(APIView):
         recent_orders_qs = (
             Order.objects
             .select_related('paper', 'letter_theme', 'text_style', 'box', 'gift', 'script_package', 'writer')
+            .prefetch_related('assignments')
             .order_by('-created_at')[:10]
         )
         recent_orders = OrderListSerializer(recent_orders_qs, many=True).data

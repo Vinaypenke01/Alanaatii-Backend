@@ -2,6 +2,9 @@ from .base import *  # noqa
 
 DEBUG = False
 
+if SECRET_KEY == 'django-insecure-change-this':
+    raise RuntimeError('SECRET_KEY environment variable must be set in production.')
+
 SECURE_SSL_REDIRECT = True
 SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True

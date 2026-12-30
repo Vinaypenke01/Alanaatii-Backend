@@ -4,6 +4,7 @@
 
 # Catalog
 CATALOG_ALL = "catalog__all"
+CATALOG_INDIVIDUAL = "catalog__individual"
 CATALOG_CAT = "catalog__{category}"       # use .format(category=...) when needed
 
 # Content

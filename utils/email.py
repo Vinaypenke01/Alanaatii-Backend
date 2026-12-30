@@ -285,15 +285,17 @@ def send_delivered_email(order, include_script=False):
             f'With love,\nTeam Alanaatii'
         )
         
+        safe_customer_name = html.escape(str(order.customer_name or ''))
+        safe_script = html.escape(str(script_formatted or ''))
         html_body = f"""
         <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: 0 auto;">
-            <p>Hi <strong>{order.customer_name}</strong>,</p>
+            <p>Hi <strong>{safe_customer_name}</strong>,</p>
             <p>Your luxury script (Order #{order.id}) is complete and delivered!</p>
             <p>We have included your full script below, and also attached it as a text file for your convenience.</p>
             <hr style="border: 1px solid #eee; margin: 30px 0;" />
             <h2 style="color: #6C40B5; text-align: center; font-family: 'Georgia', serif;">Your Script</h2>
             <div style="background-color: #f9f9f9; padding: 25px; border-radius: 8px; font-size: 16px; line-height: 1.6; white-space: pre-wrap; font-family: 'Georgia', serif; border-left: 4px solid #6C40B5;">
-{script_formatted}
+{safe_script}
             </div>
             <hr style="border: 1px solid #eee; margin: 30px 0;" />
             <p style="text-align: center;">
